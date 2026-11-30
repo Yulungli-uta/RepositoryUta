@@ -271,6 +271,8 @@ builder.Services.AddScoped<IStudentProvisioningService, StudentProvisioningServi
 builder.Services.AddScoped<IMicrosoftLicenseService, MicrosoftLicenseService>();
 builder.Services.AddScoped<IAuditService, AuditService>();
 builder.Services.AddScoped<ISessionManagementService, SessionManagementService>();
+// Copia en BD de los usuarios del AD (botón de la pantalla hoy; tarea diaria después, mismo servicio)
+builder.Services.AddScoped<IAdUsersSyncService, AdUsersSyncService>();
 
 // =========================================================
 // Azure Management Service
@@ -345,7 +347,9 @@ builder.Services.AddScoped<IIdentityProvider, EntraIdIdentityProvider>();
 builder.Services.AddScoped<IIdentityProvider, LocalAdIdentityProvider>();
 
 builder.Services.AddScoped<IDirectoryService, EntraIdDirectoryService>();
-builder.Services.AddScoped<IDirectoryService, LocalAdDirectoryService>();
+builder.Services.AddScoped<LocalAdDirectoryService>();
+builder.Services.AddScoped<IDirectoryService>(sp => sp.GetRequiredService<LocalAdDirectoryService>());
+builder.Services.AddScoped<ILocalAdSnapshotReader>(sp => sp.GetRequiredService<LocalAdDirectoryService>());
 
 builder.Services.AddScoped<IIdentityProviderResolver, IdentityProviderResolver>();
 
