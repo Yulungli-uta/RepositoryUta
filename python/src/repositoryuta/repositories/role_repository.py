@@ -23,7 +23,8 @@ class RoleRepository:
 
     def search_paged(self, search: str, page: int, page_size: int) -> PagedResult[Role]:
         """Roles no eliminados cuyo nombre o descripcion contienen TODAS las palabras de `search`
-        (sin distinguir mayusculas; los comodines LIKE se escapan), paginados y ordenados por nombre (unico), igual que el .NET."""
+        (sin distinguir mayusculas; los comodines LIKE se escapan), paginados y ordenados por nombre
+        (unico), igual que el .NET."""
         page, page_size = clamp_page_params(page, page_size)
         filters = [~Role.is_deleted]
         for term in search.split():

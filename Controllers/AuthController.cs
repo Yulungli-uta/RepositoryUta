@@ -206,7 +206,7 @@ public class AuthController : ControllerBase
         {           
 
             // ✅ Decodificar state para obtener información de la aplicación
-            var stateJson = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(state));
+            var stateJson = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(state!));
             var stateData = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(stateJson);
             var stateId = stateData.GetProperty("stateId").GetString();
             clientId = stateData.TryGetProperty("clientId", out var clientIdProp) && !clientIdProp.ValueKind.Equals(System.Text.Json.JsonValueKind.Null)
@@ -217,7 +217,7 @@ public class AuthController : ControllerBase
                 : null;
             //Console.WriteLine($"****************Extracted from state - StateId: {stateId}, ClientId: {clientId}");
         }
-        catch (Exception ex)
+        catch (Exception)
         {
             //Console.WriteLine($"****************Error decoding state: {ex.Message}. Proceeding without clientId.");
         }
@@ -314,7 +314,7 @@ public class AuthController : ControllerBase
                 //Console.WriteLine($"***************Token payload (base64): {tokenParts[1]}");
                 //Console.WriteLine($"***************Token signature: {tokenParts[2].Substring(0, Math.Min(20, tokenParts[2].Length))}...");
                 // Agregar padding si es necesario para el Base64
-                var payloadBase64 = tokenParts[1];
+                var payloadBase64 = tokenParts![1];
                 var paddingNeeded = (4 - (payloadBase64.Length % 4)) % 4;
                 if (paddingNeeded > 0)
                 {
@@ -329,7 +329,7 @@ public class AuthController : ControllerBase
                     payloadBytes = Convert.FromBase64String(payloadBase64);
                     //Console.WriteLine($"***************Payload decoded successfully. Bytes length: {payloadBytes.Length}");
                 }
-                catch (Exception decodeEx)
+                catch (Exception)
                 {
                     //Console.WriteLine($"***************ERROR decoding base64 payload: {decodeEx.Message}");
                     //return Ok(ApiResponse.Ok(pair));
@@ -345,7 +345,7 @@ public class AuthController : ControllerBase
                     //Console.WriteLine($"***************Payload deserialized successfully. Keys count: {tokenPayload?.Count ?? 0}");
                     // (claims del payload disponibles en tokenPayload si se necesitan más abajo)
                 }
-                catch (Exception parseEx)
+                catch (Exception)
                 {
                     //Console.WriteLine($"***************ERROR parsing payload JSON: {parseEx.Message}");
                     //return Ok(ApiResponse.Ok(pair));
@@ -417,7 +417,7 @@ public class AuthController : ControllerBase
                     }
                 }
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 //Console.WriteLine($"***************ERROR in notification process: {ex.Message}");
                 //Console.WriteLine($"***************Stack trace: {ex.StackTrace}");

@@ -31,7 +31,7 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
 
         public async Task<TEntity> CreateAsync(TCreate dto)
         {
-            var entity = _map.Map<TEntity>(dto);
+            var entity = _map.Map<TEntity>(dto!);
             return await _repo.AddAsync(entity);
         }
 

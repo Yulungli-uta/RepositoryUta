@@ -124,4 +124,5 @@ def test_list_roles_search_filters_and_keeps_pagination_shape(client, sqlite_ses
     assert [r["name"] for r in data["items"]] == ["R_RH"]
     assert data["totalCount"] == 1
     assert data["page"] == 1 and data["pageSize"] == 10
-    assert data["totalPages"] == 1 and data["hasNextPage"] is False and data["hasPreviousPage"] is False
+    assert data["totalPages"] == 1
+    assert data["hasNextPage"] is False and data["hasPreviousPage"] is False

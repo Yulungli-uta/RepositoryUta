@@ -39,15 +39,16 @@ def list_roles(
     session: Session = Depends(get_db_session),
     _actor_id: UUID = Depends(require_roles(*_ADMIN_ROLES)),
 ) -> ApiResponse:
-    # `search` es un agregado respecto al .NET (que solo pagina): filtra por nombre/descripcion en el servidor
-    # y mantiene la paginacion. Sin `search` el comportamiento es el de siempre.
+    # `search` es un agregado respecto al .NET (que solo pagina): filtra por nombre/descripcion
+    # en el servidor y mantiene la paginacion. Sin `search` el comportamiento es el de siempre.
     if search and search.strip():
         result = RoleRepository(session).search_paged(search.strip(), page, page_size)
     else:
         result = _service(session).list(page, page_size)
     items = [dump(RoleRead.model_validate(item)) for item in result.items]
     total_pages = math.ceil(result.total_count / result.page_size) if result.page_size > 0 else 0
-    # totalPages / hasPreviousPage / hasNextPage: los devuelve PagedResult<T> del .NET y los usan los paginadores de HrFrontend.
+    # totalPages / hasPreviousPage / hasNextPage: los devuelve PagedResult<T> del .NET y los usan
+    # los paginadores de HrFrontend.
     return ApiResponse.ok(
         {
             "items": items,

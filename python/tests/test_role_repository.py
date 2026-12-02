@@ -20,7 +20,7 @@ def test_list_active_excludes_soft_deleted_and_orders_by_priority_then_name(
     assert [r.name for r in roles] == ["R_ADMIN", "R_RH", "R_EMPLOYEE"]
 
 
-def test_search_paged_filters_by_all_words_in_name_or_description_and_paginates(sqlite_session) -> None:
+def test_search_paged_filters_all_words_in_name_or_description_and_pages(sqlite_session) -> None:
     sqlite_session.add_all(
         [
             Role(name="R_RRHH_ADMIN", description="Administrador de Talento Humano", priority=10),

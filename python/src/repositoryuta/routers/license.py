@@ -22,7 +22,7 @@ def _bad_request(message: str) -> HTTPException:
 
 
 def _unprocessable(message: str) -> HTTPException:
-    return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=message)
+    return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=message)
 
 
 # ── SKUs del tenant ──────────────────────────────────────────────────────────
