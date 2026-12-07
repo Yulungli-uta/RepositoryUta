@@ -17,7 +17,7 @@ public interface ISessionManagementService
     /// Revoca una sesión: la marca como inactiva en BD y envía ForceLogout
     /// via SignalR al navegador del usuario si tiene conexión WS activa.
     /// </summary>
-    Task<RevokeSessionResultDto> RevokeSessionAsync(Guid sessionId, string revokedBy, CancellationToken ct = default);
+    Task<RevokeSessionResultDto> RevokeSessionAsync(Guid sessionId, string revokedBy, CancellationToken ct = default, string? reason = null);
 
     /// <summary>Revoca todas las sesiones activas de un usuario específico.</summary>
     Task<int> RevokeAllUserSessionsAsync(Guid userId, string revokedBy, CancellationToken ct = default);
