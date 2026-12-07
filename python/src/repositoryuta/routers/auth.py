@@ -5,7 +5,7 @@ from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
 from repositoryuta.config import get_settings
@@ -23,7 +23,12 @@ from repositoryuta.schemas.auth import (
 )
 from repositoryuta.schemas.common import ApiResponse
 from repositoryuta.schemas.identity import ChangePasswordRequest, ChangePasswordWith2FARequest
-from repositoryuta.services import auth_service, azure_auth_service, password_change_service
+from repositoryuta.services import (
+    auth_service,
+    azure_auth_service,
+    password_change_service,
+    single_session_service,
+)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 logger = logging.getLogger(__name__)
@@ -32,24 +37,49 @@ logger = logging.getLogger(__name__)
 _client_ip = get_client_ip
 
 
+def _session_conflict_response(error: single_session_service.SessionConflictError) -> JSONResponse:
+    """409 con el mismo cuerpo que el .NET: el cliente pide confirmación para cerrar la otra."""
+    info = error.info
+    return JSONResponse(
+        status_code=status.HTTP_409_CONFLICT,
+        content={
+            "success": False,
+            "code": "SESSION_ALREADY_ACTIVE",
+            "message": "Ya existe una sesión activa para este usuario.",
+            "data": {
+                "deviceInfo": info.device_info,
+                "ipAddress": info.ip_address,
+                "startedAt": info.started_at.isoformat(),
+                "lastActivityAt": (
+                    info.last_activity_at.isoformat() if info.last_activity_at else None
+                ),
+            },
+        },
+    )
+
+
 def _device_info(request: Request) -> str | None:
     return request.headers.get("X-Device-Info") or None
 
 
-@router.post("/login")
+@router.post("/login", response_model=None)
 @limiter.limit(LOGIN_RATE_LIMIT)
 def login(
     request: Request, body: LoginRequest, session: Session = Depends(get_db_session)
-) -> ApiResponse:
-    pair = auth_service.login_local(
-        session,
-        body.email,
-        body.password,
-        ip_address=_client_ip(request),
-        user_agent=request.headers.get("User-Agent"),
-        device_info=_device_info(request),
-        browser_id=body.browser_id,
-    )
+) -> ApiResponse | JSONResponse:
+    try:
+        pair = auth_service.login_local(
+            session,
+            body.email,
+            body.password,
+            ip_address=_client_ip(request),
+            user_agent=request.headers.get("User-Agent"),
+            device_info=_device_info(request),
+            browser_id=body.browser_id,
+            confirm_takeover=body.confirm_takeover,
+        )
+    except single_session_service.SessionConflictError as error:
+        return _session_conflict_response(error)
     if pair is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Credenciales inválidas")
     return ApiResponse.ok(dump(pair), "Login exitoso")
@@ -251,11 +281,11 @@ def azure_claim(request: Request, body: AzureClaimRequest) -> ApiResponse:
     return ApiResponse.ok({"deliveryCode": delivery_code})
 
 
-@router.post("/azure/exchange")
+@router.post("/azure/exchange", response_model=None)
 @limiter.limit(LOGIN_RATE_LIMIT)
 def azure_exchange(
     request: Request, body: AzureExchangeRequest, session: Session = Depends(get_db_session)
-) -> ApiResponse:
+) -> ApiResponse | JSONResponse:
     missing_fields = not body.delivery_code or not body.delivery_code.strip()
     missing_fields = missing_fields or not body.code_verifier or not body.code_verifier.strip()
     if missing_fields:
@@ -263,7 +293,18 @@ def azure_exchange(
             status.HTTP_400_BAD_REQUEST, detail="deliveryCode y codeVerifier son requeridos"
         )
 
-    pair = azure_auth_service.exchange_delivery_code(body.delivery_code, body.code_verifier)
+    try:
+        pair = azure_auth_service.exchange_delivery_code(
+            body.delivery_code,
+            body.code_verifier,
+            session=session,
+            confirm_takeover=body.confirm_takeover,
+            cancel=body.cancel,
+        )
+    except single_session_service.SessionConflictError as error:
+        return _session_conflict_response(error)
+    if body.cancel:
+        return ApiResponse.ok(None, "Sesión descartada")
     if pair is None:
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED, detail="Código de entrega inválido o expirado"

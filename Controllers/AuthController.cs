@@ -60,8 +60,15 @@ public class AuthController : ControllerBase
         var ua = GetUserAgent();
         var device = GetDeviceInfo();
 
-        var pair = await _auth.LoginLocalAsync(req.Email, req.Password, ipAddress: ip, userAgent: ua, deviceInfo: device, browserId: req.BrowserId);
-        return pair is null ? Unauthorized(ApiResponse.Fail("Credenciales inválidas")) : Ok(ApiResponse.Ok(pair, "Login exitoso"));
+        try
+        {
+            var pair = await _auth.LoginLocalAsync(req.Email, req.Password, ipAddress: ip, userAgent: ua, deviceInfo: device, browserId: req.BrowserId, confirmTakeover: req.ConfirmTakeover);
+            return pair is null ? Unauthorized(ApiResponse.Fail("Credenciales inválidas")) : Ok(ApiResponse.Ok(pair, "Login exitoso"));
+        }
+        catch (SessionConflictException ex)
+        {
+            return SessionConflict(ex);
+        }
     }
 
     [HttpPost("refresh")]
@@ -155,11 +162,29 @@ public class AuthController : ControllerBase
         if (string.IsNullOrWhiteSpace(req.DeliveryCode) || string.IsNullOrWhiteSpace(req.CodeVerifier))
             return BadRequest(ApiResponse.Fail("deliveryCode y codeVerifier son requeridos"));
 
-        var pair = await _azure.ExchangeDeliveryCodeAsync(req.DeliveryCode, req.CodeVerifier);
-        return pair is null
-            ? Unauthorized(ApiResponse.Fail("Código de entrega inválido o expirado"))
-            : Ok(ApiResponse.Ok(pair));
+        try
+        {
+            var pair = await _azure.ExchangeDeliveryCodeAsync(req.DeliveryCode, req.CodeVerifier, req.ConfirmTakeover, req.Cancel);
+            if (req.Cancel) return Ok(ApiResponse.Ok(null, "Sesión descartada"));
+            return pair is null
+                ? Unauthorized(ApiResponse.Fail("Código de entrega inválido o expirado"))
+                : Ok(ApiResponse.Ok(pair));
+        }
+        catch (SessionConflictException ex)
+        {
+            return SessionConflict(ex);
+        }
     }
+
+    /// <summary>409 con el código SESSION_ALREADY_ACTIVE y los datos de la otra sesión para que el cliente pida confirmación.</summary>
+    private IActionResult SessionConflict(SessionConflictException ex) =>
+        StatusCode(StatusCodes.Status409Conflict, new
+        {
+            success = false,
+            code = "SESSION_ALREADY_ACTIVE",
+            message = "Ya existe una sesión activa para este usuario.",
+            data = new { deviceInfo = ex.Info.DeviceInfo, ipAddress = ex.Info.IpAddress, startedAt = ex.Info.StartedAt, lastActivityAt = ex.Info.LastActivityAt },
+        });
 
     /// <summary>
     /// Reclamo del login pendiente: devuelve el deliveryCode del intento de esta pestaña si el aviso no le llegó.

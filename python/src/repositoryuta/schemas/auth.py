@@ -8,6 +8,7 @@ class LoginRequest(ApiModel):
     email: str
     password: str
     browser_id: str | None = None
+    confirm_takeover: bool = False
 
 
 class RefreshRequest(ApiModel):
@@ -48,6 +49,8 @@ class AzureExchangeRequest(ApiModel):
 
     delivery_code: str
     code_verifier: str
+    confirm_takeover: bool = False
+    cancel: bool = False
 
 
 class ValidateTokenRequest(ApiModel):

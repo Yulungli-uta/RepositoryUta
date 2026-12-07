@@ -20,7 +20,12 @@ from repositoryuta.repositories.session_repository import SessionRepository
 from repositoryuta.repositories.user_repository import UserRepository
 from repositoryuta.schemas.audit import LoginHistoryCreate
 from repositoryuta.schemas.auth import MeResponse, TokenPair, ValidateTokenResponse
-from repositoryuta.services import activity_log_service, local_ad_service, token_service
+from repositoryuta.services import (
+    activity_log_service,
+    local_ad_service,
+    single_session_service,
+    token_service,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +70,7 @@ def login_local(
     user_agent: str | None = None,
     device_info: str | None = None,
     browser_id: str | None = None,
+    confirm_takeover: bool = False,
 ) -> TokenPair | None:
     """Espejo de AuthService.LoginLocalAsync — mismo orden de validaciones,
     mismos umbrales (5 intentos, bloqueo 30 min, sesion 7 dias).
@@ -122,6 +128,13 @@ def login_local(
     cred.is_locked = False
     cred.locked_until = None
 
+    # Sesion unica (SINGLE_SESSION_MODE): ya se valido la contrasena, avisar no filtra datos.
+    single = single_session_service.evaluate(session, user.id, user.email, browser_id)
+    if single.applies and single.other is not None and not confirm_takeover:
+        _log_failed(user.id, "Blocked", "SESSION_ALREADY_ACTIVE")
+        session.commit()  # conserva el reinicio de intentos fallidos y el registro del aviso
+        raise single_session_service.SessionConflictError(single.other)
+
     roles = users.get_roles(user.id)
     ad_groups = get_ad_groups(user.email)
     hr_employee_id = users.get_hr_employee_id(user.id)
@@ -150,6 +163,8 @@ def login_local(
         session_id=new_session_id,
     )
     supersede_previous_browser_sessions(sessions, user.id, browser_id, session_row.session_id)
+    if single.applies:
+        single_session_service.enforce(session, user.id, browser_id, session_row.session_id)
     users.set_last_login(user.id, now)
 
     AuditRepository(session).insert_login(

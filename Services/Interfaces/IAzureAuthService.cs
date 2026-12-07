@@ -37,6 +37,6 @@ namespace WsSeguUta.AuthSystem.API.Services.Interfaces
         /// corresponda al codeChallenge registrado (RFC 7636). Un solo uso: se retira de la
         /// caché al validarse. Retorna null si es inválido, expiró o ya fue consumido.
         /// </summary>
-        Task<TokenPair?> ExchangeDeliveryCodeAsync(string deliveryCode, string codeVerifier);
+        Task<TokenPair?> ExchangeDeliveryCodeAsync(string deliveryCode, string codeVerifier, bool confirmTakeover = false, bool cancel = false);
     }
 }

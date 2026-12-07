@@ -23,7 +23,7 @@ from repositoryuta.repositories.session_repository import SessionRepository
 from repositoryuta.repositories.user_repository import UserRepository
 from repositoryuta.schemas.audit import LoginHistoryCreate
 from repositoryuta.schemas.auth import TokenPair
-from repositoryuta.services import auth_service, token_service
+from repositoryuta.services import auth_service, single_session_service, token_service
 
 logger = logging.getLogger(__name__)
 
@@ -344,9 +344,16 @@ def claim_pending_delivery(browser_id: str, code_challenge: str) -> str | None:
     return delivery_code
 
 
-def exchange_delivery_code(delivery_code: str, code_verifier: str) -> TokenPair | None:
+def exchange_delivery_code(
+    delivery_code: str,
+    code_verifier: str,
+    session: Session | None = None,
+    confirm_takeover: bool = False,
+    cancel: bool = False,
+) -> TokenPair | None:
     """Espejo de ExchangeDeliveryCodeAsync: canje de un solo uso, comparación
-    en tiempo constante."""
+    en tiempo constante. Con `session` aplica la sesión única (SINGLE_SESSION_MODE)
+    aquí porque es la pestaña, con su codeVerifier, quien puede confirmar."""
     cache_key = f"delivery:{delivery_code}"
     entry = _delivery_cache.get(cache_key)
     if entry is None:
@@ -357,8 +364,27 @@ def exchange_delivery_code(delivery_code: str, code_verifier: str) -> TokenPair 
     if not matches:
         return None
 
-    _delivery_cache.remove(cache_key)
     browser_id = entry.get("browser_id")
-    if browser_id:
-        _delivery_cache.remove(_pending_key(browser_id, entry["code_challenge"]))
+
+    def _consume() -> None:
+        _delivery_cache.remove(cache_key)
+        if browser_id:
+            _delivery_cache.remove(_pending_key(browser_id, entry["code_challenge"]))
+
+    if session is not None:
+        single = single_session_service.evaluate_issued(
+            session, entry["pair"].access_token, browser_id
+        )
+        if cancel:
+            if single.session_id is not None:
+                single_session_service.discard(session, single.session_id)
+            _consume()
+            return None
+        if single.applies and single.other is not None and not confirm_takeover:
+            # El codigo NO se consume: la pestaña puede reintentar tras confirmar.
+            raise single_session_service.SessionConflictError(single.other)
+        if single.applies and single.user_id is not None and single.session_id is not None:
+            single_session_service.enforce(session, single.user_id, browser_id, single.session_id)
+
+    _consume()
     return entry["pair"]

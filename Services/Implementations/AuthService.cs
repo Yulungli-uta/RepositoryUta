@@ -27,11 +27,13 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
         private readonly RsaKeyProvider _keys;
         private readonly IMemoryCache _cache;
         private readonly IUserActivityService _activity;
+        private readonly ISingleSessionPolicy _singleSession;
 
         private readonly IAppClock _clock;
 
-        public AuthService(IUserRepository users, IAuthRepository auth, ITokenService tokens, AuthDbContext context, IConfiguration cfg, ILogger<AuthService> logger, IIdentityProviderResolver identityResolver, RsaKeyProvider keys, IMemoryCache cache, IUserActivityService activity, IAppClock clock)
+        public AuthService(IUserRepository users, IAuthRepository auth, ITokenService tokens, AuthDbContext context, IConfiguration cfg, ILogger<AuthService> logger, IIdentityProviderResolver identityResolver, RsaKeyProvider keys, IMemoryCache cache, IUserActivityService activity, IAppClock clock, ISingleSessionPolicy singleSession)
         {
+            _singleSession = singleSession;
             _clock = clock;
             _users = users;
             _auth = auth;
@@ -45,7 +47,7 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
             _activity = activity;
         }
 
-        public async Task<TokenPair?> LoginLocalAsync(string email, string password, string? ipAddress = null, string? userAgent = null, string? deviceInfo = null, string? browserId = null)
+        public async Task<TokenPair?> LoginLocalAsync(string email, string password, string? ipAddress = null, string? userAgent = null, string? deviceInfo = null, string? browserId = null, bool confirmTakeover = false)
         {
             var now = _clock.Now;
             var u = await _users.FindByEmailAsync(email);
@@ -98,6 +100,14 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
             cred.LockedUntil = null;
             await _users.UpdateLocalCredAsync(cred);
 
+            // Sesión única (SINGLE_SESSION_MODE): ya se validó la contraseña, así que avisar de la otra sesión no filtra datos.
+            var single = await _singleSession.EvaluateAsync(u.Id, u.Email, browserId);
+            if (single.Applies && single.Other is not null && !confirmTakeover)
+            {
+                await _auth.InsertLoginAsync(u.Id, email, false, "Local", "Blocked", "SESSION_ALREADY_ACTIVE", null, ipAddress, userAgent, deviceInfo);
+                throw new SessionConflictException(single.Other);
+            }
+
             var roles = await _users.GetRolesAsync(u.Id);
             var adGroups = await GetAdGroupsAsync(u.Email);
             var hrEmployeeId = await _users.GetHrEmployeeIdAsync(u.Id);
@@ -107,6 +117,7 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
             var refreshHash = _tokens.Hash(refresh);
             var session = await _auth.CreateSessionAsync(u.Id, access, refreshHash, now.AddDays(7), deviceInfo, ipAddress, userAgent, browserId, sessionId: newSessionId);
             await SupersedePreviousBrowserSessionsAsync(u.Id, browserId, session.SessionId);
+            if (single.Applies) await _singleSession.EnforceAsync(u.Id, browserId, session.SessionId);
             await _users.SetLastLoginAsync(u.Id, now);
             await _auth.InsertLoginAsync(u.Id, email, true, "Local", "Success", null, session.SessionId, ipAddress, userAgent, deviceInfo);
             _logger.LogInformation("Login exitoso para {Email}, SessionId: {SessionId}", email, session.SessionId);

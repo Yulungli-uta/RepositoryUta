@@ -4,7 +4,7 @@ namespace WsSeguUta.AuthSystem.API.Services.Interfaces
 {
     public interface IAuthService
     {
-        Task<TokenPair?> LoginLocalAsync(string email, string password, string? ipAddress = null, string? userAgent = null, string? deviceInfo = null, string? browserId = null);
+        Task<TokenPair?> LoginLocalAsync(string email, string password, string? ipAddress = null, string? userAgent = null, string? deviceInfo = null, string? browserId = null, bool confirmTakeover = false);
         Task<TokenPair?> RefreshAsync(string refreshToken);
         Task<bool> LogoutAsync(string refreshToken, string? reason = null);
         Task<object?> MeAsync(Guid userId);

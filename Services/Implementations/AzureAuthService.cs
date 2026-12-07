@@ -25,6 +25,7 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
         private readonly ILogger<AzureAuthService> _logger;
 
         private readonly IAppClock _clock;
+        private readonly ISingleSessionPolicy _singleSession;
 
         public AzureAuthService(
             IConfidentialClientApplication msal,
@@ -38,8 +39,10 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
             IClientApplicationService clientApplicationService,
             IIdentityProviderResolver identityResolver,
             ILogger<AzureAuthService> logger,
-            IAppClock clock)
+            IAppClock clock,
+            ISingleSessionPolicy singleSession)
         {
+            _singleSession = singleSession;
             _clock = clock;
             _msal = msal;
             _cfg = cfg;
@@ -312,7 +315,7 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
             }
         }
 
-        public Task<TokenPair?> ExchangeDeliveryCodeAsync(string deliveryCode, string codeVerifier)
+        public async Task<TokenPair?> ExchangeDeliveryCodeAsync(string deliveryCode, string codeVerifier, bool confirmTakeover = false, bool cancel = false)
         {
             var cacheKey = $"delivery:{deliveryCode}";
             if (!_cache.TryGetValue(cacheKey, out DeliveryCodeEntry? entry) || entry is null)
@@ -323,7 +326,7 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
                 _logger.LogWarning(
                     "[AZURE-LOGIN] Canje de deliveryCode falló: no existe o ya expiró (vida útil {Lifetime}s).",
                     DeliveryCodeLifetime.TotalSeconds);
-                return Task.FromResult<TokenPair?>(null);
+                return null;
             }
 
             var computedChallenge = ComputeCodeChallengeBase64Url(codeVerifier);
@@ -341,14 +344,33 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
                 // que generó el codeChallenge original.
                 _logger.LogWarning(
                     "[AZURE-LOGIN] Canje de deliveryCode falló: codeVerifier no coincide con el codeChallenge original.");
-                return Task.FromResult<TokenPair?>(null);
+                return null;
             }
 
+            // Sesión única (SINGLE_SESSION_MODE): se decide AQUÍ porque es la pestaña, con su codeVerifier, quien puede
+            // responder la confirmación. Si hay otra sesión viva y no confirmó, el código NO se consume (puede reintentar).
+            var single = await _singleSession.EvaluateIssuedAsync(entry.Pair, entry.BrowserId);
+            if (cancel)
+            {
+                if (single.SessionId.HasValue) await _singleSession.DiscardAsync(single.SessionId.Value);
+                RemoveDelivery(cacheKey, entry);
+                return null;
+            }
+            if (single.Applies && single.Other is not null && !confirmTakeover)
+                throw new SessionConflictException(single.Other);
+            if (single.Applies && single.UserId.HasValue && single.SessionId.HasValue)
+                await _singleSession.EnforceAsync(single.UserId.Value, entry.BrowserId, single.SessionId.Value);
+
             // Un solo uso: se retira de la caché apenas se valida correctamente.
+            RemoveDelivery(cacheKey, entry);
+            return entry.Pair;
+        }
+
+        private void RemoveDelivery(string cacheKey, DeliveryCodeEntry entry)
+        {
             _cache.Remove(cacheKey);
             if (!string.IsNullOrWhiteSpace(entry.BrowserId))
                 _cache.Remove(PendingKey(entry.BrowserId, entry.CodeChallenge));
-            return Task.FromResult<TokenPair?>(entry.Pair);
         }
 
         /// <summary>

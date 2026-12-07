@@ -6,7 +6,7 @@ public record ApiResponse(bool Success, object? Data, string? Message, IEnumerab
 
 public record AzureAuthUrlRequest(string? ClientId = null, string? BrowserId = null, string? CodeChallenge = null, string? DeviceInfo = null);
 
-public record LoginRequest(string Email, string Password, string? BrowserId = null);
+public record LoginRequest(string Email, string Password, string? BrowserId = null, bool ConfirmTakeover = false);
 public record RefreshRequest(string RefreshToken);
 /// <summary>Cierre de sesión; Reason es opcional y solo se acepta de una lista cerrada (ver UserActivityCodes).</summary>
 public record LogoutRequest(string RefreshToken, string? Reason = null);
@@ -17,7 +17,7 @@ public record TokenPair(string AccessToken, string RefreshToken);
 /// tokens real, demostrando posesión del codeVerifier que nunca salió de la pestaña
 /// que inició el login con Office 365.
 /// </summary>
-public record AzureExchangeRequest(string DeliveryCode, string CodeVerifier);
+public record AzureExchangeRequest(string DeliveryCode, string CodeVerifier, bool ConfirmTakeover = false, bool Cancel = false);
 public record AzureClaimRequest(string BrowserId, string CodeChallenge);
 
 // Users
