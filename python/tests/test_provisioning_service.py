@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -5,6 +6,7 @@ import pytest
 from repositoryuta.config import get_settings
 from repositoryuta.models.identity import ProvisioningStatus, User, UserEmployee, UserProvisioning
 from repositoryuta.models.rbac import Role, UserRole
+from repositoryuta.models.session import UserSession
 from repositoryuta.schemas.license import LicenseOperationResultRead
 from repositoryuta.schemas.provisioning import ProvisionEmployeeRequest
 from repositoryuta.services import azure_management_service as azure_mgmt
@@ -653,3 +655,38 @@ def test_disable_by_ad_id_not_found(sqlite_session) -> None:
 
 def test_disable_by_ad_id_empty_returns_none(sqlite_session) -> None:
     assert svc.disable_by_ad_id(sqlite_session, "") is None
+
+
+def test_disable_employee_revokes_active_sessions(
+    sqlite_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_id = uuid4()
+    sqlite_session.add(User(id=user_id, email="x@uta.edu.ec", is_active=True))
+    sqlite_session.add(
+        UserEmployee(
+            user_id=user_id, employee_email="x@uta.edu.ec", hr_employee_id=7, is_active=True
+        )
+    )
+    session_row = UserSession(
+        session_id=uuid4(),
+        user_id=user_id,
+        access_token="a",
+        refresh_token="r",
+        expires_at=datetime.now() + timedelta(hours=1),
+        is_active=True,
+        status="Active",
+    )
+    sqlite_session.add(session_row)
+    sqlite_session.commit()
+
+    monkeypatch.setattr(local_ad_service, "set_user_enabled", lambda i, e: None)
+    monkeypatch.setattr(local_ad_service, "move_user_to_ou", lambda i, ou: None)
+    monkeypatch.setattr(local_ad_service, "remove_user_from_group", lambda g, i: None)
+
+    result = svc.disable_employee(sqlite_session, 7)
+
+    assert result.success is True
+    sqlite_session.refresh(session_row)
+    assert session_row.is_active is False
+    assert session_row.status == "UserDeactivated"
+    assert session_row.revoked_by == "System"

@@ -1,6 +1,7 @@
 ﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
 using System.Text.Json;
 using WsSeguUta.AuthSystem.API.Data;
 using WsSeguUta.AuthSystem.API.Models.DTOs;
@@ -21,20 +22,32 @@ public class UsersController : ControllerBase
     private readonly IUserPermissionService _permissionService;
     private readonly IUserRegistrationService _userRegistrationService;
     private readonly IAuditService _audit;
+    private readonly ISessionManagementService _sessions;
+    private readonly ILogger<UsersController> _logger;
 
     public UsersController(
         ICrudService<User, CreateUserDto, UpdateUserDto> svc,
         AuthDbContext context,
         IUserPermissionService permissionService,
         IUserRegistrationService userRegistrationService,
-        IAuditService audit)
+        IAuditService audit,
+        ISessionManagementService sessions,
+        ILogger<UsersController> logger)
     {
         _svc = svc;
         _context = context;
         _permissionService = permissionService;
         _userRegistrationService = userRegistrationService;
         _audit = audit;
+        _sessions = sessions;
+        _logger = logger;
     }
+
+    private string CurrentActor =>
+        User.FindFirstValue(ClaimTypes.Email)
+        ?? User.FindFirstValue("email")
+        ?? User.FindFirstValue(ClaimTypes.NameIdentifier)
+        ?? "unknown";
 
     [HttpGet]
     public async Task<IActionResult> List([FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default)
@@ -86,9 +99,23 @@ public class UsersController : ControllerBase
     {
         var before = await _svc.GetAsync(id);
         if (before is null) return NotFound(ApiResponse.Fail("No existe"));
+        var wasActive = before.IsActive;
 
         var updated = await _svc.UpdateAsync(id, dto);
         if (updated is null) return NotFound(ApiResponse.Fail("No existe"));
+
+        // Al pasar de activo a inactivo se cierran sus sesiones vigentes (best-effort)
+        if (wasActive && !updated.IsActive)
+        {
+            try
+            {
+                await _sessions.RevokeSessionsOnUserDeactivationAsync(id, CurrentActor);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "[USER-DEACTIVATE] No se pudieron revocar las sesiones. UserId={UserId}", id);
+            }
+        }
 
         await _audit.LogAsync(
             action:    "UserUpdated",

@@ -24,6 +24,7 @@ public class EmployeeProvisioningService : IEmployeeProvisioningService
     private const int CompletePendingConcurrency = 3;
 
     private readonly IAppClock _clock;
+    private readonly ISessionManagementService _sessions;
 
     public EmployeeProvisioningService(
         AuthDbContext context,
@@ -34,9 +35,11 @@ public class EmployeeProvisioningService : IEmployeeProvisioningService
         IOptions<LocalAdOptions> adOpts,
         IOptions<ProvisioningOptions> provOpts,
         ILogger<EmployeeProvisioningService> logger,
-        IAppClock clock)
+        IAppClock clock,
+        ISessionManagementService sessions)
     {
         _clock = clock;
+        _sessions = sessions;
         _context        = context;
         _resolver       = resolver;
         _azureMgmt      = azureMgmt;
@@ -583,6 +586,16 @@ public class EmployeeProvisioningService : IEmployeeProvisioningService
 
         user.IsActive = false;
         await _context.SaveChangesAsync(ct);
+
+        // Cierra las sesiones vigentes del usuario desactivado (best-effort)
+        try
+        {
+            await _sessions.RevokeSessionsOnUserDeactivationAsync(user.Id, "System", ct);
+        }
+        catch (Exception revokeEx)
+        {
+            _logger.LogWarning(revokeEx, "[DISABLE] No se pudieron revocar las sesiones. UserId={UserId}", user.Id);
+        }
 
         _logger.LogInformation("[DISABLE] ✓ Cuenta deshabilitada. HrEmployeeId={HrEmployeeId} | Email={Email}",
             hrEmployeeId, userEmployee.EmployeeEmail);

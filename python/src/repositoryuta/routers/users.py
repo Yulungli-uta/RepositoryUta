@@ -14,7 +14,7 @@ from repositoryuta.routers.dependencies import get_db_session, require_roles
 from repositoryuta.schemas.audit import AuditLogCreate
 from repositoryuta.schemas.common import ApiResponse
 from repositoryuta.schemas.identity import UserCreate, UserEmployeeRead, UserRead, UserUpdate
-from repositoryuta.services import user_permission_service
+from repositoryuta.services import session_management_service, user_permission_service
 from repositoryuta.services.crud_service import CrudService
 from repositoryuta.services.user_registration_service import create_user_with_employee
 
@@ -199,10 +199,19 @@ def update_user(
     if before is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="No existe")
     before_snapshot = _snapshot(before)
+    was_active = before.is_active
 
     updated = service.update(user_id, dto)
     if updated is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="No existe")
+
+    # Al pasar de activo a inactivo se cierran sus sesiones vigentes
+    if was_active and not updated.is_active:
+        # Se persiste la desactivacion antes: un fallo propio no debe quedar tragado por el helper
+        session.flush()
+        session_management_service.revoke_sessions_on_user_deactivation(
+            session, user_id, str(_actor_id)
+        )
 
     AuditRepository(session).log_action(
         AuditLogCreate(

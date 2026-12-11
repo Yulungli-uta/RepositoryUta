@@ -25,7 +25,12 @@ from repositoryuta.schemas.provisioning import (
     UserProvisioningRead,
 )
 from repositoryuta.services import azure_management_service as azure_mgmt
-from repositoryuta.services import institutional_email_service, license_service, local_ad_service
+from repositoryuta.services import (
+    institutional_email_service,
+    license_service,
+    local_ad_service,
+    session_management_service,
+)
 from repositoryuta.services.azure_management_service import EntraSyncStatus
 from repositoryuta.services.local_ad_service import DirectoryUser
 
@@ -812,6 +817,8 @@ def disable_employee(session: Session, hr_employee_id: int) -> DisableEmployeeRe
         )
 
     user.is_active = False
+    session.flush()
+    session_management_service.revoke_sessions_on_user_deactivation(session, user.id, "System")
     session.commit()
 
     logger.info(

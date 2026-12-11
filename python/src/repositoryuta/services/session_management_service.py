@@ -1,4 +1,5 @@
 import base64
+import logging
 import secrets
 from uuid import UUID
 
@@ -17,6 +18,10 @@ from repositoryuta.schemas.application import (
 from repositoryuta.schemas.audit import AuditLogCreate
 from repositoryuta.schemas.session import ActiveSessionRead, RevokeSessionResult
 from repositoryuta.services import token_service
+
+logger = logging.getLogger(__name__)
+
+USER_DEACTIVATED_REASON = "UserDeactivated"
 
 # ── Sesiones de usuario ──────────────────────────────────────────────────────
 
@@ -95,6 +100,45 @@ def revoke_all_user_sessions(session: Session, user_id: UUID, revoked_by: str) -
         )
     )
     return len(revoked)
+
+
+def revoke_sessions_on_user_deactivation(
+    session: Session, user_id: UUID, revoked_by: str = "System"
+) -> int:
+    """Revoca las sesiones activas de un usuario recien desactivado con un UPDATE
+    en bloque: Status = "UserDeactivated" y RevokedBy = quien actua (o "System").
+    Best-effort: si falla, registra un warning y no rompe la desactivacion.
+
+    El llamador debe hacer `session.flush()` de la desactivacion ANTES de invocar
+    este helper: asi un fallo de la propia desactivacion no queda tragado aqui y
+    el savepoint solo cubre la revocacion. Si SQL Server invalida la transaccion
+    completa (p. ej. error de nivel de sesion), el rollback del savepoint tambien
+    falla y el commit posterior del llamador lanza: falla de forma cerrada, no
+    queda un estado a medias. Retorna cuantas sesiones se revocaron."""
+    try:
+        with session.begin_nested():
+            revoked = SessionRepository(session).revoke_all_active_sessions_for_user(
+                user_id, USER_DEACTIVATED_REASON, revoked_by
+            )
+            if revoked:
+                AuditRepository(session).log_action(
+                    AuditLogCreate(
+                        action="AllSessionsRevoked",
+                        module="Sessions",
+                        entity_id=str(user_id),
+                        new_values=(
+                            f"RevokedCount={revoked}; NotifiedCount=0; RevokedBy={revoked_by}; "
+                            f"Reason={USER_DEACTIVATED_REASON}"
+                        ),
+                    )
+                )
+            return revoked
+    except Exception as exc:
+        logger.warning(
+            "[USER-DEACTIVATE] No se pudieron revocar las sesiones. UserId=%s — %s",
+            user_id, exc,
+        )
+        return 0
 
 
 # ── Clientes API ─────────────────────────────────────────────────────────────

@@ -177,6 +177,12 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
                 await RecordLoginFailureAsync("AZURE_NO_LOCAL_USER", email, reference, ipAddress, userAgent, deviceInfo);
                 return null;
             }
+            if (!user.IsActive)
+            {
+                _logger.LogWarning("[AZURE-LOGIN] Rechazado: usuario local inactivo. ref={Reference}", reference);
+                await RecordLoginFailureAsync("AZURE_USER_INACTIVE", email, reference, ipAddress, userAgent, deviceInfo);
+                throw new AzureLoginRejectedException(AzureLoginFailureCodes.NoAccess, "Acceso no permitido.");
+            }
             _logger.LogInformation("[AZURE-LOGIN] Usuario autenticado: {UserId}, {Email}", user.Id, email);
 
             // Sincronizar AzureObjectId en cada login para que el cambio de contraseña funcione
@@ -347,6 +353,15 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
                 return null;
             }
 
+            // La sesión puede haberse revocado (o el usuario desactivarse) entre la emisión y el canje:
+            // se responde igual que un código inválido, sin revelar el motivo.
+            if (!await IsIssuedSessionUsableAsync(entry.Pair))
+            {
+                _logger.LogWarning("[AZURE-LOGIN] Canje de deliveryCode rechazado: sesión revocada o usuario inactivo.");
+                RemoveDelivery(cacheKey, entry);
+                return null;
+            }
+
             // Sesión única (SINGLE_SESSION_MODE): se decide AQUÍ porque es la pestaña, con su codeVerifier, quien puede
             // responder la confirmación. Si hay otra sesión viva y no confirmó, el código NO se consume (puede reintentar).
             var single = await _singleSession.EvaluateIssuedAsync(entry.Pair, entry.BrowserId);
@@ -364,6 +379,27 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
             // Un solo uso: se retira de la caché apenas se valida correctamente.
             RemoveDelivery(cacheKey, entry);
             return entry.Pair;
+        }
+
+        /// <summary>
+        /// Verifica que la sesión del par emitido siga activa y que su usuario siga activo.
+        /// Un token sin claim "sid" (formato legado) no se puede comprobar y se deja pasar.
+        /// </summary>
+        private async Task<bool> IsIssuedSessionUsableAsync(TokenPair pair)
+        {
+            Guid sid;
+            try
+            {
+                var jwt = new System.IdentityModel.Tokens.Jwt.JwtSecurityTokenHandler().ReadJwtToken(pair.AccessToken);
+                if (!Guid.TryParse(jwt.Claims.FirstOrDefault(c => c.Type == "sid")?.Value, out sid))
+                    return true;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "[AZURE-LOGIN] No se pudo leer el sid del token emitido; se permite el canje.");
+                return true;
+            }
+            return await _auth.IsSessionAndUserActiveAsync(sid);
         }
 
         private void RemoveDelivery(string cacheKey, DeliveryCodeEntry entry)

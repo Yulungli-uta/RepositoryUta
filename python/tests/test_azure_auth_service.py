@@ -7,6 +7,7 @@ import pytest
 from repositoryuta.models.application import Application
 from repositoryuta.models.audit import LoginHistory
 from repositoryuta.models.identity import User
+from repositoryuta.models.session import UserSession
 from repositoryuta.services import azure_auth_service
 
 
@@ -337,3 +338,47 @@ def test_expired_state_is_recorded_and_carries_generic_code(sqlite_session) -> N
     assert excinfo.value.code == azure_auth_service.FAILURE_EXPIRED_ATTEMPT
     rows = _failed_logins(sqlite_session)
     assert [r.failure_reason for r in rows] == ["AZURE_STATE_INVALID ref=REF00001"]
+
+
+# ── usuario local inactivo ────────────────────────────────────────────────────
+
+
+def test_inactive_local_user_is_rejected_with_no_access_and_no_session(
+    sqlite_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_app(sqlite_session)
+    user = User(id=uuid4(), email="baja@uta.edu.ec", user_type="AzureAD", is_active=False)
+    sqlite_session.add(user)
+    sqlite_session.flush()
+    _, state = azure_auth_service.build_auth_url(sqlite_session, "uta-signature")
+    _patch_graph_me(monkeypatch, {"userPrincipalName": "baja@uta.edu.ec", "id": str(uuid4())})
+
+    with pytest.raises(azure_auth_service.AzureLoginRejected) as excinfo:
+        azure_auth_service.handle_callback(sqlite_session, "code", state, reference="INACT001")
+
+    assert excinfo.value.code == azure_auth_service.FAILURE_NO_ACCESS
+    rows = _failed_logins(sqlite_session)
+    assert len(rows) == 1
+    assert "AZURE_USER_INACTIVE" in rows[0].failure_reason
+    assert "ref=INACT001" in rows[0].failure_reason
+    assert sqlite_session.query(UserSession).count() == 0
+    sqlite_session.refresh(user)
+    assert user.azure_object_id is None
+
+
+def test_active_local_user_login_is_unchanged(
+    sqlite_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_app(sqlite_session)
+    sqlite_session.add(
+        User(id=uuid4(), email="alta@uta.edu.ec", user_type="AzureAD", is_active=True)
+    )
+    sqlite_session.flush()
+    _, state = azure_auth_service.build_auth_url(sqlite_session, "uta-signature")
+    _patch_graph_me(monkeypatch, {"userPrincipalName": "alta@uta.edu.ec", "id": str(uuid4())})
+
+    result = azure_auth_service.handle_callback(sqlite_session, "code", state)
+
+    assert result is not None
+    assert sqlite_session.query(UserSession).filter_by(is_active=True).count() == 1
+    assert _failed_logins(sqlite_session) == []

@@ -84,14 +84,17 @@ class SessionRepository:
         )
         return self._session.scalar(stmt)
 
-    def revoke_all_active_sessions_for_user(self, user_id: UUID, reason: str) -> int:
+    def revoke_all_active_sessions_for_user(
+        self, user_id: UUID, reason: str, revoked_by: str = "System"
+    ) -> int:
         """UPDATE en bloque sin cargar entidades — espejo de
-        RevokeAllActiveSessionsForUserAsync (ExecuteUpdateAsync en .NET)."""
+        RevokeAllActiveSessionsForUserAsync (ExecuteUpdateAsync en .NET).
+        `revoked_by` es quien actua (por defecto "System")."""
         stmt = (
             update(UserSession)
             .where(UserSession.user_id == user_id, UserSession.is_active)
             .values(
-                is_active=False, status=reason, revoked_at=clock.now(), revoked_by="System"
+                is_active=False, status=reason, revoked_at=clock.now(), revoked_by=revoked_by
             )
         )
         result = self._session.execute(stmt)

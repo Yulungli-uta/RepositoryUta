@@ -22,6 +22,13 @@ public interface ISessionManagementService
     /// <summary>Revoca todas las sesiones activas de un usuario específico.</summary>
     Task<int> RevokeAllUserSessionsAsync(Guid userId, string revokedBy, CancellationToken ct = default);
 
+    /// <summary>
+    /// Revoca las sesiones activas de un usuario recién desactivado. Actualiza en bloque (sin entidades
+    /// rastreadas por el contexto, así un fallo no contamina el SaveChanges posterior), deja Status = "UserDeactivated"
+    /// y RevokedBy = <paramref name="revokedBy"/> (quien actúa, o "System"), y envía ForceLogout con un motivo genérico.
+    /// </summary>
+    Task<int> RevokeSessionsOnUserDeactivationAsync(Guid userId, string revokedBy, CancellationToken ct = default);
+
     // ── Clientes API ───────────────────────────────────────────────────────────
 
     /// <summary>Retorna todos los clientes API no eliminados con estadísticas de uso.</summary>

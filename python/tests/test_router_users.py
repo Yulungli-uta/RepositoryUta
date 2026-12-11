@@ -291,3 +291,51 @@ def test_get_user_permissions(client, sqlite_session) -> None:
     assert data["roles"][0]["roleName"] == "R_RH"
     assert data["permissions"] == ["/empleados"]
     assert data["menuItems"][0]["menuItemName"] == "Empleados"
+
+
+def _add_active_session(sqlite_session, user_id) -> UserSession:
+    row = UserSession(
+        session_id=uuid4(),
+        user_id=user_id,
+        access_token="a",
+        refresh_token="r",
+        expires_at=datetime.now() + timedelta(hours=1),
+        is_active=True,
+        status="Active",
+    )
+    sqlite_session.add(row)
+    sqlite_session.flush()
+    return row
+
+
+def test_deactivating_user_revokes_active_sessions(client, sqlite_session) -> None:
+    user_id = uuid4()
+    sqlite_session.add(User(id=user_id, email="juan@uta.edu.ec", is_active=True))
+    sqlite_session.flush()
+    session_row = _add_active_session(sqlite_session, user_id)
+
+    response = client.put(
+        f"/api/users/{user_id}", json={"isActive": False}, headers=_admin_header()
+    )
+
+    assert response.status_code == 200
+    sqlite_session.refresh(session_row)
+    assert session_row.is_active is False
+    assert session_row.status == "UserDeactivated"
+    # Revocada por el administrador que desactivó la cuenta (su id), no por un valor fijo.
+    assert session_row.revoked_by not in (None, "", "System")
+
+
+def test_updating_active_user_keeps_sessions(client, sqlite_session) -> None:
+    user_id = uuid4()
+    sqlite_session.add(User(id=user_id, email="juan@uta.edu.ec", is_active=True))
+    sqlite_session.flush()
+    session_row = _add_active_session(sqlite_session, user_id)
+
+    response = client.put(
+        f"/api/users/{user_id}", json={"displayName": "Juan Perez"}, headers=_admin_header()
+    )
+
+    assert response.status_code == 200
+    sqlite_session.refresh(session_row)
+    assert session_row.is_active is True

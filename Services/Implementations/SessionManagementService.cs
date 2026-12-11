@@ -134,6 +134,45 @@ public class SessionManagementService : ISessionManagementService
         return sessions.Count;
     }
 
+    /// <inheritdoc/>
+    public async Task<int> RevokeSessionsOnUserDeactivationAsync(Guid userId, string revokedBy, CancellationToken ct = default)
+    {
+        // Solo lectura sin rastreo: el UPDATE va en bloque y no deja entidades pendientes en el ChangeTracker
+        var targets = await _context.UserSessions
+            .AsNoTracking()
+            .Where(s => s.UserId == userId && s.IsActive)
+            .Select(s => new { s.SessionId, s.BrowserId })
+            .ToListAsync(ct);
+
+        if (targets.Count == 0) return 0;
+
+        var now = _clock.Now;
+        var revoked = await _context.UserSessions
+            .Where(s => s.UserId == userId && s.IsActive)
+            .ExecuteUpdateAsync(u => u
+                .SetProperty(s => s.IsActive, false)
+                .SetProperty(s => s.Status, "UserDeactivated")
+                .SetProperty(s => s.RevokedAt, now)
+                .SetProperty(s => s.RevokedBy, revokedBy), ct);
+
+        int notified = 0;
+        foreach (var target in targets)
+        {
+            // El motivo exacto (desactivación) no se envía al cliente
+            if (await SendForceLogoutAsync(target.BrowserId, target.SessionId,
+                    "Sesión revocada por el administrador", revokedBy, ct))
+                notified++;
+        }
+
+        await _audit.LogAsync(
+            action:    "AllSessionsRevoked",
+            module:    "Sessions",
+            entityId:  userId.ToString(),
+            newValues: System.Text.Json.JsonSerializer.Serialize(new { RevokedCount = revoked, NotifiedCount = notified, RevokedBy = revokedBy, Reason = "UserDeactivated" }));
+
+        return revoked;
+    }
+
     // ── Clientes API ───────────────────────────────────────────────────────────
 
     /// <inheritdoc/>

@@ -55,6 +55,12 @@ public interface IAuthRepository
     /// </summary>
     Task<int> RevokeAllActiveSessionsForUserAsync(Guid userId, string reason);
 
+    /// <summary>
+    /// Indica si la sesión sigue activa y su usuario también. Se usa antes de entregar tokens
+    /// ya emitidos (canje del deliveryCode), para no entregar una sesión revocada o de un usuario desactivado.
+    /// </summary>
+    Task<bool> IsSessionAndUserActiveAsync(Guid sessionId);
+
     Task RevokeSessionAsync(Guid sessionId, string reason);
 
     /// <summary>
@@ -168,6 +174,14 @@ public class AuthRepository : IAuthRepository
                 .SetProperty(x => x.Status, reason)
                 .SetProperty(x => x.RevokedAt, _clock.Now)
                 .SetProperty(x => x.RevokedBy, "System"));
+    }
+
+    public async Task<bool> IsSessionAndUserActiveAsync(Guid sessionId)
+    {
+        return await _db.UserSessions.AsNoTracking()
+            .Where(s => s.SessionId == sessionId && s.IsActive)
+            .Join(_db.Users.AsNoTracking().Where(u => u.IsActive), s => s.UserId, u => u.Id, (s, u) => s.SessionId)
+            .AnyAsync();
     }
 
     public async Task RevokeSessionAsync(Guid sessionId, string reason)

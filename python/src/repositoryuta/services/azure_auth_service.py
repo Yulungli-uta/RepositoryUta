@@ -9,14 +9,18 @@ import uuid
 from datetime import timedelta
 from uuid import UUID
 
+import jwt as pyjwt
 import msal
 import requests
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from repositoryuta.config import get_settings
 from repositoryuta.core import clock
 from repositoryuta.core.security import jwt as jwt_core
 from repositoryuta.core.ttl_cache import TtlCache
+from repositoryuta.models.identity import User
+from repositoryuta.models.session import UserSession
 from repositoryuta.repositories.application_repository import ApplicationRepository
 from repositoryuta.repositories.audit_repository import AuditRepository
 from repositoryuta.repositories.session_repository import SessionRepository
@@ -226,6 +230,13 @@ def handle_callback(
         )
         return None
 
+    if not user.is_active:
+        logger.warning("[AZURE-LOGIN] Rechazado: usuario local inactivo. ref=%s", reference)
+        record_login_failure(
+            session, "AZURE_USER_INACTIVE", email, reference, ip_address, user_agent, device_info
+        )
+        raise AzureLoginRejected(FAILURE_NO_ACCESS, "Acceso no permitido.")
+
     if azure_id_str:
         with contextlib.suppress(ValueError):
             users.sync_azure_object_id(user.id, UUID(azure_id_str))
@@ -344,6 +355,20 @@ def claim_pending_delivery(browser_id: str, code_challenge: str) -> str | None:
     return delivery_code
 
 
+def _issued_session_is_usable(session: Session, access_token: str) -> bool:
+    """True si la sesion del token emitido sigue activa y su usuario tambien. Un token
+    sin claim "sid" (formato legado) no se puede comprobar y se deja pasar."""
+    try:
+        claims = pyjwt.decode(access_token, options={"verify_signature": False})
+        sid = UUID(str(claims["sid"]))
+    except Exception:
+        return True
+    row = session.get(UserSession, sid)
+    if row is None or not row.is_active:
+        return False
+    return bool(session.scalar(select(User.is_active).where(User.id == row.user_id)))
+
+
 def exchange_delivery_code(
     delivery_code: str,
     code_verifier: str,
@@ -370,6 +395,13 @@ def exchange_delivery_code(
         _delivery_cache.remove(cache_key)
         if browser_id:
             _delivery_cache.remove(_pending_key(browser_id, entry["code_challenge"]))
+
+    # La sesion puede haberse revocado (o el usuario desactivarse) entre la emision y el
+    # canje: se responde igual que un codigo invalido, sin revelar el motivo.
+    if session is not None and not _issued_session_is_usable(session, entry["pair"].access_token):
+        logger.warning("[AZURE-LOGIN] Canje de deliveryCode rechazado: sesion revocada o usuario inactivo.")
+        _consume()
+        return None
 
     if session is not None:
         single = single_session_service.evaluate_issued(
