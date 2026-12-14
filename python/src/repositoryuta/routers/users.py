@@ -10,7 +10,7 @@ from repositoryuta.core.schema_base import dump
 from repositoryuta.models.identity import User
 from repositoryuta.repositories.audit_repository import AuditRepository
 from repositoryuta.repositories.user_repository import UserRepository
-from repositoryuta.routers.dependencies import get_db_session, require_roles
+from repositoryuta.routers.dependencies import get_current_user_email, get_db_session, require_roles
 from repositoryuta.schemas.audit import AuditLogCreate
 from repositoryuta.schemas.common import ApiResponse
 from repositoryuta.schemas.identity import UserCreate, UserEmployeeRead, UserRead, UserUpdate
@@ -193,6 +193,7 @@ def update_user(
     dto: UserUpdate,
     session: Session = Depends(get_db_session),
     _actor_id: UUID = Depends(require_roles(*_ADMIN_ROLES)),
+    actor_email: str = Depends(get_current_user_email),
 ) -> ApiResponse:
     service = _service(session)
     before = service.get(user_id)
@@ -210,7 +211,8 @@ def update_user(
         # Se persiste la desactivacion antes: un fallo propio no debe quedar tragado por el helper
         session.flush()
         session_management_service.revoke_sessions_on_user_deactivation(
-            session, user_id, str(_actor_id)
+            # Como en .NET y los demás endpoints: RevokedBy guarda el email de quien actúa
+            session, user_id, actor_email
         )
 
     AuditRepository(session).log_action(

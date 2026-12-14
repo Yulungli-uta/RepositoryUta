@@ -322,8 +322,8 @@ def test_deactivating_user_revokes_active_sessions(client, sqlite_session) -> No
     sqlite_session.refresh(session_row)
     assert session_row.is_active is False
     assert session_row.status == "UserDeactivated"
-    # Revocada por el administrador que desactivó la cuenta (su id), no por un valor fijo.
-    assert session_row.revoked_by not in (None, "", "System")
+    # Revocada por el email del administrador que desactivó la cuenta (igual que .NET).
+    assert session_row.revoked_by == "admin@uta.edu.ec"
 
 
 def test_updating_active_user_keeps_sessions(client, sqlite_session) -> None:
