@@ -4,10 +4,12 @@ public record ApiResponse(bool Success, object? Data, string? Message, IEnumerab
 { public static ApiResponse Ok(object? data=null, string? message=null) => new(true, data, message, null, DateTime.Now);
   public static ApiResponse Fail(string message, IEnumerable<string>? errors=null) => new(false, null, message, errors, DateTime.Now); }
 
-public record AzureAuthUrlRequest(string? ClientId = null, string? BrowserId = null, string? CodeChallenge = null);
+public record AzureAuthUrlRequest(string? ClientId = null, string? BrowserId = null, string? CodeChallenge = null, string? DeviceInfo = null);
 
-public record LoginRequest(string Email, string Password);
+public record LoginRequest(string Email, string Password, string? BrowserId = null, bool ConfirmTakeover = false);
 public record RefreshRequest(string RefreshToken);
+/// <summary>Cierre de sesión; Reason es opcional y solo se acepta de una lista cerrada (ver UserActivityCodes).</summary>
+public record LogoutRequest(string RefreshToken, string? Reason = null);
 public record TokenPair(string AccessToken, string RefreshToken);
 
 /// <summary>
@@ -15,7 +17,8 @@ public record TokenPair(string AccessToken, string RefreshToken);
 /// tokens real, demostrando posesión del codeVerifier que nunca salió de la pestaña
 /// que inició el login con Office 365.
 /// </summary>
-public record AzureExchangeRequest(string DeliveryCode, string CodeVerifier);
+public record AzureExchangeRequest(string DeliveryCode, string CodeVerifier, bool ConfirmTakeover = false, bool Cancel = false);
+public record AzureClaimRequest(string BrowserId, string CodeChallenge);
 
 // Users
 // HrEmployeeId es obligatorio por el mismo motivo que en CreateUserEmployeeDto (ver nota abajo):
@@ -139,7 +142,7 @@ public record LegacyAuthResponse(bool Success, string Message, Guid? UserId, str
 
 // Token Validation
 public record ValidateTokenRequest(string Token, string? ClientId);
-public record ValidateTokenResponse(bool IsValid, string TokenType, DateTime? ExpiresAt, Guid? UserId, Guid? SessionId, string? Message, string Email);
+public record ValidateTokenResponse(bool IsValid, string TokenType, DateTime? ExpiresAt, Guid? UserId, Guid? SessionId, string? Message, string? Email);
 
 // Application Authentication
 public record AppAuthRequest(string ClientId, string ClientSecret);
@@ -168,7 +171,7 @@ public record UserCreatedEventData(Guid UserId, string Email, string DisplayName
 
 // Notification Management
 public record NotificationStatsDto(int TotalSubscriptions, int ActiveSubscriptions, int TotalLogs, int SuccessfulLogs, int FailedNotifications);
-public record SubscriptionStatsDto(Guid SubscriptionId, string EventType, string WebhookUrl, bool IsActive, int TotalNotifications, int SuccessfulNotifications, int FailedNotifications, DateTime? LastModified);
+public record SubscriptionStatsDto(Guid SubscriptionId, string EventType, string? WebhookUrl, bool IsActive, int TotalNotifications, int SuccessfulNotifications, int FailedNotifications, DateTime? LastModified);
 
 
 // ========== DTOs PARA AZURE AD MANAGEMENT ==========

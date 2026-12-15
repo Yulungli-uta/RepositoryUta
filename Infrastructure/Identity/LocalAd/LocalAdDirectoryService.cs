@@ -1,4 +1,4 @@
-using Microsoft.Extensions.Options;
+﻿using Microsoft.Extensions.Options;
 using System.DirectoryServices.Protocols;
 using System.Net;
 using System.Text;
@@ -10,7 +10,7 @@ namespace WsSeguUta.AuthSystem.API.Infrastructure.Identity.LocalAd
     /// CRUD de usuarios y grupos en Active Directory local vía LDAP.
     /// Usa la cuenta de servicio configurada en LocalAdOptions para todas las operaciones de directorio.
     /// </summary>
-    public sealed class LocalAdDirectoryService : IDirectoryService
+    public sealed class LocalAdDirectoryService : IDirectoryService, ILocalAdSnapshotReader
     {
         private readonly LocalAdOptions _opts;
         private readonly ILogger<LocalAdDirectoryService> _logger;
@@ -53,6 +53,194 @@ namespace WsSeguUta.AuthSystem.API.Infrastructure.Identity.LocalAd
                     .Select(MapUser)
                     .ToList() as IReadOnlyList<DirectoryUser>;
             }, ct);
+        }
+
+        // ── Lectura completa para la copia en BD (auth.tbl_AdUsers) ────────────
+
+        /// <summary>Tope de resultados por consulta de este servidor LDAP (MaxPageSize). Una consulta que llega a él puede estar truncada.</summary>
+        private const int SnapshotQueryLimit = 1000;
+
+        /// <summary>Corta una lectura que no converge (evita un ciclo largo si el servidor responde algo inesperado).</summary>
+        private const int MaxPartitionQueries = 20000;
+
+        private static readonly string[] SnapshotAttributes =
+        [
+            "objectGUID", "sAMAccountName", "userPrincipalName", "mail", "employeeID", "displayName",
+            "givenName", "sn", "title", "department", "distinguishedName", "userAccountControl",
+            "msDS-User-Account-Control-Computed", "lockoutTime", "pwdLastSet", "lastLogonTimestamp",
+            "accountExpires", "whenCreated", "whenChanged"
+        ];
+
+        /// <summary>
+        /// Lee TODAS las cuentas de usuario (habilitadas o no). Este servidor NO entrega las páginas siguientes de la
+        /// paginación LDAP (RFC 2696): responde "Success" con cookie vacío tras la primera página, comprobado con páginas de
+        /// 100, 500 y 1.000, y una consulta simple se corta en 1.000. Por eso se divide el universo en rangos de
+        /// uSNCreated (número único y creciente por objeto): si un rango llega al tope se parte por la mitad hasta que cada
+        /// consulta traiga menos que el tope. Así ninguna consulta depende de la paginación y se detecta cualquier truncado.
+        /// </summary>
+        public IReadOnlyList<AdUserSnapshot> ReadAllUsers(CancellationToken ct = default)
+        {
+            // El RootDSE se lee con su propia conexión: reutilizarla para las consultas siguientes hacía que el AD respondiera
+            // "a successful bind must be completed" (la sesión quedaba sin autenticar).
+            long? highestUsn;
+            using (var rootConn = BuildServiceConnection())
+                highestUsn = ReadHighestCommittedUsn(rootConn);
+            var highest = highestUsn ?? 1_000_000_000_000L;
+
+            var conn = BuildServiceConnection();
+            try
+            {
+            var found = new Dictionary<Guid, AdUserSnapshot>();
+            var pending = new Stack<(long Low, long High)>();
+            pending.Push((0, highest + 1_000));
+            var queries = 0;
+            var leaves = 0;
+
+            while (pending.Count > 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (++queries > MaxPartitionQueries)
+                    throw new InvalidOperationException("La lectura del Active Directory no convergió; se cancela para no guardar una lista incompleta.");
+
+                var (low, high) = pending.Pop();
+                (List<SearchResultEntry> entries, bool truncated) result;
+                try
+                {
+                    result = SearchByUsnRange(conn, low, high);
+                }
+                catch (DirectoryOperationException ex) when (IsUnboundSession(ex))
+                {
+                    // La sesión quedó sin autenticar: se abre una conexión nueva y se repite el mismo rango (una sola vez).
+                    _logger.LogWarning("AD local: sesión sin autenticar en el rango {Low}-{High}; se reconecta y se reintenta", low, high);
+                    conn.Dispose();
+                    conn = BuildServiceConnection();
+                    result = SearchByUsnRange(conn, low, high);
+                }
+                var (entries, truncated) = result;
+                if (truncated)
+                {
+                    if (low >= high)
+                        throw new InvalidOperationException(
+                            $"Más de {SnapshotQueryLimit} cuentas comparten el mismo uSNCreated ({low}); no se puede dividir más. Se cancela para no guardar una lista incompleta.");
+                    var mid = low + (high - low) / 2;
+                    pending.Push((mid + 1, high));
+                    pending.Push((low, mid));
+                    continue;
+                }
+
+                leaves++;
+                foreach (var entry in entries)
+                {
+                    var snapshot = MapSnapshot(entry);
+                    if (snapshot is not null) found[snapshot.ObjectGuid] = snapshot;
+                }
+            }
+
+            _logger.LogInformation("AD local: {Count} cuentas leídas para la copia en BD ({Queries} consultas, {Leaves} rangos con datos o vacíos)",
+                found.Count, queries, leaves);
+            return found.Values.ToList();
+            }
+            finally
+            {
+                conn.Dispose();
+            }
+        }
+
+        private static bool IsUnboundSession(DirectoryOperationException ex) =>
+            ex.Message.Contains("successful bind must be completed", StringComparison.OrdinalIgnoreCase);
+
+        private (List<SearchResultEntry> Entries, bool Truncated) SearchByUsnRange(LdapConnection conn, long low, long high)
+        {
+            var filter = $"(&(objectCategory=person)(objectClass=user)(uSNCreated>={low})(uSNCreated<={high}))";
+            var request = new SearchRequest(_opts.BaseDn, filter, SearchScope.Subtree, SnapshotAttributes);
+            // El control de paginación con el máximo permitido evita el límite por defecto del servidor (devuelve hasta 1.000).
+            request.Controls.Add(new PageResultRequestControl(SnapshotQueryLimit));
+            try
+            {
+                var response = (SearchResponse)SendRequestDiagnosed(conn, request);
+                var entries = response.Entries.Cast<SearchResultEntry>().ToList();
+                return (entries, entries.Count >= SnapshotQueryLimit || response.ResultCode == ResultCode.SizeLimitExceeded);
+            }
+            catch (DirectoryOperationException ex) when (ex.Response?.ResultCode == ResultCode.SizeLimitExceeded)
+            {
+                return ([], true);
+            }
+        }
+
+        /// <summary>Mayor USN confirmado del controlador de dominio (RootDSE); null si no se puede leer.</summary>
+        private long? ReadHighestCommittedUsn(LdapConnection conn)
+        {
+            try
+            {
+                var request = new SearchRequest(string.Empty, "(objectClass=*)", SearchScope.Base, "highestCommittedUSN");
+                var response = (SearchResponse)SendRequestDiagnosed(conn, request);
+                var attr = response.Entries.Count > 0 ? response.Entries[0].Attributes["highestCommittedUSN"] : null;
+                return attr is { Count: > 0 } && long.TryParse(attr[0]?.ToString(), out var value) ? value : null;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "AD local: no se pudo leer highestCommittedUSN; se usa un tope por defecto");
+                return null;
+            }
+        }
+
+        public IReadOnlyList<AdUserSnapshot> FindUsers(string identifier, CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            var esc = EscapeLdap(identifier.Trim());
+            using var conn = BuildServiceConnection();
+            var request = new SearchRequest(_opts.BaseDn,
+                $"(&(objectCategory=person)(objectClass=user)(|(userPrincipalName={esc})(mail={esc})(sAMAccountName={esc})(employeeID={esc})))",
+                SearchScope.Subtree, SnapshotAttributes);
+            var response = (SearchResponse)SendRequestDiagnosed(conn, request);
+            return response.Entries.Cast<SearchResultEntry>()
+                .Select(MapSnapshot).OfType<AdUserSnapshot>().ToList();
+        }
+
+        private static AdUserSnapshot? MapSnapshot(SearchResultEntry e)
+        {
+            string? Str(string name)
+            {
+                var attr = e.Attributes[name];
+                if (attr is null || attr.Count == 0) return null;
+                var raw = attr[0];
+                var text = raw as string ?? (raw is byte[] bytes ? Encoding.UTF8.GetString(bytes) : raw?.ToString());
+                return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+            }
+
+            long? Long(string name) => long.TryParse(Str(name), out var value) ? value : null;
+
+            // FILETIME (100 ns desde 1601, UTC). 0 y long.MaxValue significan "nunca / sin vencimiento".
+            DateTime? FileTime(string name)
+            {
+                var value = Long(name);
+                if (value is null or <= 0 or long.MaxValue) return null;
+                try { return DateTime.FromFileTimeUtc(value.Value); }
+                catch (ArgumentOutOfRangeException) { return null; }
+            }
+
+            // Hora generalizada de LDAP: 20260131120000.0Z (UTC).
+            DateTime? Generalized(string name) =>
+                DateTime.TryParseExact(Str(name), "yyyyMMddHHmmss.0'Z'", System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var parsed)
+                    ? parsed : null;
+
+            var guidAttr = e.Attributes["objectGUID"];
+            if (guidAttr is null || guidAttr.Count == 0 || guidAttr[0] is not byte[] guidBytes || guidBytes.Length != 16) return null;
+
+            var uac = (int)(Long("userAccountControl") ?? 0);
+            // Bloqueo: el atributo calculado (bit 0x10) es el confiable; lockoutTime solo queda como respaldo.
+            var computed = Long("msDS-User-Account-Control-Computed");
+            var locked = computed is not null ? (computed.Value & 0x10) != 0 : (Long("lockoutTime") ?? 0) > 0;
+
+            return new AdUserSnapshot(
+                new Guid(guidBytes),
+                Str("sAMAccountName"), Str("userPrincipalName"), Str("mail"), Str("employeeID"), Str("displayName"),
+                Str("givenName"), Str("sn"), Str("title"), Str("department"),
+                string.IsNullOrWhiteSpace(e.DistinguishedName) ? (Str("distinguishedName") ?? "") : e.DistinguishedName,
+                uac, locked,
+                FileTime("pwdLastSet"), FileTime("lastLogonTimestamp"), FileTime("accountExpires"),
+                Generalized("whenCreated"), Generalized("whenChanged"));
         }
 
         private const int MaxCnAttempts = 10;

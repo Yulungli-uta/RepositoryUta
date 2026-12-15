@@ -18,13 +18,17 @@ public class SessionManagementService : ISessionManagementService
     private readonly IAuditService _audit;
     private readonly ILogger<SessionManagementService> _logger;
 
+    private readonly IAppClock _clock;
+
     public SessionManagementService(
         AuthDbContext context,
         IHubContext<NotificationHub> hub,
         ITokenService tokenService,
         IAuditService audit,
-        ILogger<SessionManagementService> logger)
+        ILogger<SessionManagementService> logger,
+        IAppClock clock)
     {
+        _clock = clock;
         _context = context;
         _hub = hub;
         _tokenService = tokenService;
@@ -62,7 +66,7 @@ public class SessionManagementService : ISessionManagementService
     }
 
     /// <inheritdoc/>
-    public async Task<RevokeSessionResultDto> RevokeSessionAsync(Guid sessionId, string revokedBy, CancellationToken ct = default)
+    public async Task<RevokeSessionResultDto> RevokeSessionAsync(Guid sessionId, string revokedBy, CancellationToken ct = default, string? reason = null)
     {
         var session = await _context.UserSessions
             .FirstOrDefaultAsync(s => s.SessionId == sessionId && s.IsActive, ct)
@@ -71,40 +75,12 @@ public class SessionManagementService : ISessionManagementService
         // 1. Marcar sesión como revocada en BD
         session.IsActive      = false;
         session.Status        = "Revoked";
-        session.RevokedAt     = DateTime.Now;
+        session.RevokedAt     = _clock.Now;
         session.RevokedBy     = revokedBy;
 
-        // 2. Buscar conexión WS activa vinculada por BrowserId
-        bool notified = false;
-        if (!string.IsNullOrEmpty(session.BrowserId))
-        {
-            var wsConn = await _context.WebSocketConnections
-                .Where(w => w.BrowserId == session.BrowserId && w.IsActive)
-                .FirstOrDefaultAsync(ct);
-
-            if (wsConn != null)
-            {
-                try
-                {
-                    await _hub.Clients.Client(wsConn.ConnectionId)
-                        .SendAsync("ReceiveNotification", new
-                        {
-                            eventType  = "ForceLogout",
-                            sessionId  = sessionId.ToString(),
-                            reason     = "Sesión revocada por administrador",
-                            timestamp  = DateTime.Now.ToString("o"),
-                            revokedBy,
-                        }, ct);
-                    notified = true;
-                    _logger.LogInformation("ForceLogout enviado a connectionId {ConnId} (browserId {BId})",
-                        wsConn.ConnectionId, session.BrowserId);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "No se pudo enviar ForceLogout a {ConnId}", wsConn.ConnectionId);
-                }
-            }
-        }
+        // 2. Avisar a todas las pestañas vivas del navegador (grupo browser_{BrowserId})
+        bool notified = await SendForceLogoutAsync(session.BrowserId, sessionId,
+            reason ?? "Sesión revocada por administrador", revokedBy, ct);
 
         await _context.SaveChangesAsync(ct);
 
@@ -139,36 +115,12 @@ public class SessionManagementService : ISessionManagementService
         {
             session.IsActive  = false;
             session.Status    = "Revoked";
-            session.RevokedAt = DateTime.Now;
+            session.RevokedAt = _clock.Now;
             session.RevokedBy = revokedBy;
 
-            if (!string.IsNullOrEmpty(session.BrowserId))
-            {
-                var wsConn = await _context.WebSocketConnections
-                    .Where(w => w.BrowserId == session.BrowserId && w.IsActive)
-                    .FirstOrDefaultAsync(ct);
-
-                if (wsConn != null)
-                {
-                    try
-                    {
-                        await _hub.Clients.Client(wsConn.ConnectionId)
-                            .SendAsync("ReceiveNotification", new
-                            {
-                                eventType = "ForceLogout",
-                                sessionId = session.SessionId.ToString(),
-                                reason    = "Todas las sesiones revocadas por administrador",
-                                timestamp = DateTime.Now.ToString("o"),
-                                revokedBy,
-                            }, ct);
-                        notified++;
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "No se pudo enviar ForceLogout a {ConnId}", wsConn.ConnectionId);
-                    }
-                }
-            }
+            if (await SendForceLogoutAsync(session.BrowserId, session.SessionId,
+                    "Todas las sesiones revocadas por administrador", revokedBy, ct))
+                notified++;
         }
 
         await _context.SaveChangesAsync(ct);
@@ -180,6 +132,45 @@ public class SessionManagementService : ISessionManagementService
             newValues: System.Text.Json.JsonSerializer.Serialize(new { RevokedCount = sessions.Count, NotifiedCount = notified, RevokedBy = revokedBy }));
 
         return sessions.Count;
+    }
+
+    /// <inheritdoc/>
+    public async Task<int> RevokeSessionsOnUserDeactivationAsync(Guid userId, string revokedBy, CancellationToken ct = default)
+    {
+        // Solo lectura sin rastreo: el UPDATE va en bloque y no deja entidades pendientes en el ChangeTracker
+        var targets = await _context.UserSessions
+            .AsNoTracking()
+            .Where(s => s.UserId == userId && s.IsActive)
+            .Select(s => new { s.SessionId, s.BrowserId })
+            .ToListAsync(ct);
+
+        if (targets.Count == 0) return 0;
+
+        var now = _clock.Now;
+        var revoked = await _context.UserSessions
+            .Where(s => s.UserId == userId && s.IsActive)
+            .ExecuteUpdateAsync(u => u
+                .SetProperty(s => s.IsActive, false)
+                .SetProperty(s => s.Status, "UserDeactivated")
+                .SetProperty(s => s.RevokedAt, now)
+                .SetProperty(s => s.RevokedBy, revokedBy), ct);
+
+        int notified = 0;
+        foreach (var target in targets)
+        {
+            // El motivo exacto (desactivación) no se envía al cliente
+            if (await SendForceLogoutAsync(target.BrowserId, target.SessionId,
+                    "Sesión revocada por el administrador", revokedBy, ct))
+                notified++;
+        }
+
+        await _audit.LogAsync(
+            action:    "AllSessionsRevoked",
+            module:    "Sessions",
+            entityId:  userId.ToString(),
+            newValues: System.Text.Json.JsonSerializer.Serialize(new { RevokedCount = revoked, NotifiedCount = notified, RevokedBy = revokedBy, Reason = "UserDeactivated" }));
+
+        return revoked;
     }
 
     // ── Clientes API ───────────────────────────────────────────────────────────
@@ -221,12 +212,12 @@ public class SessionManagementService : ISessionManagementService
             ?? throw new InvalidOperationException($"Aplicación {applicationId} no encontrada.");
 
         app.IsActive    = !app.IsActive;
-        app.ModifiedAt  = DateTime.Now;
+        app.ModifiedAt  = _clock.Now;
         app.ModifiedBy  = changedBy;
 
         if (!app.IsActive)
         {
-            app.SuspendedAt = DateTime.Now;
+            app.SuspendedAt = _clock.Now;
             app.SuspendedBy = changedBy;
         }
         else
@@ -265,9 +256,9 @@ public class SessionManagementService : ISessionManagementService
         var newSecretHash = _tokenService.Hash(newSecret);
 
         app.ClientSecretHash = newSecretHash;
-        app.SecretRotatedAt  = DateTime.Now;
+        app.SecretRotatedAt  = _clock.Now;
         app.SecretRotatedBy  = rotatedBy;
-        app.ModifiedAt       = DateTime.Now;
+        app.ModifiedAt       = _clock.Now;
         app.ModifiedBy       = rotatedBy;
 
         await _context.SaveChangesAsync(ct);
@@ -287,5 +278,41 @@ public class SessionManagementService : ISessionManagementService
             NewClientSecret = newSecret,
             RotatedAt       = app.SecretRotatedAt!.Value,
         };
+    }
+
+    /// <summary>
+    /// Envía ForceLogout al grupo SignalR <c>browser_{browserId}</c>: llega a todas las pestañas vivas
+    /// del navegador (se unen al grupo al conectarse). No se elige una conexión de
+    /// tbl_WebSocketConnections porque esa tabla conserva filas IsActive=1 de conexiones ya muertas
+    /// (reinicios del servidor) y SignalR no falla al enviar a un ConnectionId inexistente.
+    /// Retorna true si el navegador tiene alguna conexión registrada como activa (aviso intentado).
+    /// </summary>
+    private async Task<bool> SendForceLogoutAsync(string? browserId, Guid sessionId, string reason, string revokedBy, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(browserId)) return false;
+
+        try
+        {
+            await _hub.Clients.Group($"browser_{browserId}")
+                .SendAsync("ReceiveNotification", new
+                {
+                    eventType = "ForceLogout",
+                    sessionId = sessionId.ToString(),
+                    reason,
+                    timestamp = _clock.Now.ToString("o"),
+                    revokedBy,
+                }, ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "No se pudo enviar ForceLogout al navegador {BrowserId}", browserId);
+            return false;
+        }
+
+        var hasConnection = await _context.WebSocketConnections
+            .AnyAsync(w => w.BrowserId == browserId && w.IsActive, ct);
+        _logger.LogInformation("ForceLogout enviado al grupo browser_{BrowserId} (conexión registrada: {HasConn})",
+            browserId, hasConnection);
+        return hasConnection;
     }
 }
