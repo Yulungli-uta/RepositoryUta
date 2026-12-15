@@ -32,6 +32,10 @@ public interface ISingleSessionPolicy
     /// <summary>Cierra las demás sesiones activas del usuario (las vivas se notifican por WebSocket).</summary>
     Task EnforceAsync(Guid userId, string? browserId, Guid keepSessionId, CancellationToken ct = default);
 
-    /// <summary>Descarta la sesión recién emitida cuando el usuario cancela el aviso.</summary>
-    Task DiscardAsync(Guid sessionId, CancellationToken ct = default);
+    /// <summary>
+    /// Descarta una sesión recién emitida que nunca llegó al navegador: el usuario canceló el aviso
+    /// (<paramref name="revokedBy"/> = "User") o abandonó la entrega hasta que venció ("DeliveryExpired").
+    /// Devuelve true si la sesión seguía activa y quedó descartada.
+    /// </summary>
+    Task<bool> DiscardAsync(Guid sessionId, CancellationToken ct = default, string revokedBy = "User");
 }

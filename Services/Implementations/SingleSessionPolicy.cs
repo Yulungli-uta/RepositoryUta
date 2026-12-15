@@ -140,21 +140,23 @@ public class SingleSessionPolicy : ISingleSessionPolicy
         }
     }
 
-    public async Task DiscardAsync(Guid sessionId, CancellationToken ct = default)
+    public async Task<bool> DiscardAsync(Guid sessionId, CancellationToken ct = default, string revokedBy = "User")
     {
         try
         {
-            await _db.UserSessions
+            var rows = await _db.UserSessions
                 .Where(s => s.SessionId == sessionId && s.IsActive)
                 .ExecuteUpdateAsync(set => set
                     .SetProperty(s => s.IsActive, false)
                     .SetProperty(s => s.Status, "Cancelled")
                     .SetProperty(s => s.RevokedAt, _clock.Now)
-                    .SetProperty(s => s.RevokedBy, "User"), ct);
+                    .SetProperty(s => s.RevokedBy, revokedBy), ct);
+            return rows > 0;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "No se pudo descartar la sesión {SessionId}", sessionId);
+            return false;
         }
     }
 }

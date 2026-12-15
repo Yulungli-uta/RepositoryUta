@@ -26,6 +26,7 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
 
         private readonly IAppClock _clock;
         private readonly ISingleSessionPolicy _singleSession;
+        private readonly IServiceScopeFactory _scopeFactory;
 
         public AzureAuthService(
             IConfidentialClientApplication msal,
@@ -40,9 +41,11 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
             IIdentityProviderResolver identityResolver,
             ILogger<AzureAuthService> logger,
             IAppClock clock,
-            ISingleSessionPolicy singleSession)
+            ISingleSessionPolicy singleSession,
+            IServiceScopeFactory scopeFactory)
         {
             _singleSession = singleSession;
+            _scopeFactory = scopeFactory;
             _clock = clock;
             _msal = msal;
             _cfg = cfg;
@@ -225,7 +228,16 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
             public required TokenPair Pair { get; init; }
             public required string CodeChallenge { get; init; }
             public string? BrowserId { get; init; }
+
+            // Dueño único de la entrega (Interlocked): 0 = pendiente, 1 = canjeada o cancelada, 2 = vencida.
+            // Evita que un canje y el vencimiento simultáneos entreguen tokens de una sesión ya descartada.
+            public int State;
+
+            public bool TryClaim(int newState) => Interlocked.CompareExchange(ref State, newState, 0) == 0;
         }
+
+        private const int DeliveryClaimed = 1;
+        private const int DeliveryExpired = 2;
 
         // Índice del reclamo: (browserId, codeChallenge) -> deliveryCode, con la misma vida útil que la entrega.
         // Se guarda con una clave hash para no dejar browserId ni challenge en claro en la caché.
@@ -280,10 +292,12 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
             }
 
             var deliveryCode = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-            _cache.Set(
-                $"delivery:{deliveryCode}",
-                new DeliveryCodeEntry { Pair = pair, CodeChallenge = codeChallenge, BrowserId = stateBrowserId },
-                DeliveryCodeLifetime);
+            var deliveryEntry = new DeliveryCodeEntry { Pair = pair, CodeChallenge = codeChallenge, BrowserId = stateBrowserId };
+            var deliveryOptions = new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = DeliveryCodeLifetime };
+            if (TryReadSessionId(pair) is Guid issuedSessionId)
+                deliveryOptions.RegisterPostEvictionCallback(
+                    OnDeliveryEvicted, new ExpiredDeliveryState(deliveryEntry, issuedSessionId, _scopeFactory, _logger));
+            _cache.Set($"delivery:{deliveryCode}", deliveryEntry, deliveryOptions);
 
             if (PendingClaimEnabled && !string.IsNullOrWhiteSpace(stateBrowserId))
                 _cache.Set(PendingKey(stateBrowserId, codeChallenge), deliveryCode, DeliveryCodeLifetime);
@@ -358,6 +372,9 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
             if (!await IsIssuedSessionUsableAsync(entry.Pair))
             {
                 _logger.LogWarning("[AZURE-LOGIN] Canje de deliveryCode rechazado: sesión revocada o usuario inactivo.");
+                // Sus tokens no se entregan: si la sesión siguiera activa quedaría huérfana (el Remove anula el descarte por vencimiento).
+                if (entry.TryClaim(DeliveryClaimed) && TryReadSessionId(entry.Pair) is Guid rejectedSid)
+                    await _singleSession.DiscardAsync(rejectedSid, revokedBy: "DeliveryRejected");
                 RemoveDelivery(cacheKey, entry);
                 return null;
             }
@@ -367,12 +384,22 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
             var single = await _singleSession.EvaluateIssuedAsync(entry.Pair, entry.BrowserId);
             if (cancel)
             {
-                if (single.SessionId.HasValue) await _singleSession.DiscardAsync(single.SessionId.Value);
+                // El sid se lee del propio token si la evaluación no lo resolvió (fallo transitorio de BD).
+                if (entry.TryClaim(DeliveryClaimed) && (single.SessionId ?? TryReadSessionId(entry.Pair)) is Guid cancelSid)
+                    await _singleSession.DiscardAsync(cancelSid);
                 RemoveDelivery(cacheKey, entry);
                 return null;
             }
             if (single.Applies && single.Other is not null && !confirmTakeover)
                 throw new SessionConflictException(single.Other);
+
+            // A partir de aquí la entrega se consume: si venció mientras se evaluaba, su sesión ya se descartó y no se entrega nada.
+            if (!entry.TryClaim(DeliveryClaimed))
+            {
+                _logger.LogWarning("[AZURE-LOGIN] Canje de deliveryCode rechazado: la entrega venció durante el canje.");
+                RemoveDelivery(cacheKey, entry);
+                return null;
+            }
             if (single.Applies && single.UserId.HasValue && single.SessionId.HasValue)
                 await _singleSession.EnforceAsync(single.UserId.Value, entry.BrowserId, single.SessionId.Value);
 
@@ -401,6 +428,53 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
             }
             return await _auth.IsSessionAndUserActiveAsync(sid);
         }
+
+        /// <summary>Lee el claim "sid" del token emitido; null si no lo trae o no se puede leer.</summary>
+        private static Guid? TryReadSessionId(TokenPair pair)
+        {
+            try
+            {
+                var jwt = new System.IdentityModel.Tokens.Jwt.JwtSecurityTokenHandler().ReadJwtToken(pair.AccessToken);
+                return Guid.TryParse(jwt.Claims.FirstOrDefault(c => c.Type == "sid")?.Value, out var sid) ? sid : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Una entrega que vence sin canjearse (aviso de sesión única sin respuesta, pestaña cerrada o MFA abandonado)
+        /// deja una sesión "Activa" cuyos tokens nunca llegaron al navegador: se descarta para que no figure como
+        /// sesión paralela ni dispare un aviso falso de "sesión en otro dispositivo" en el siguiente inicio.
+        /// El canje y la cancelación retiran la entrada (motivo Removed), así que solo actúa ante el vencimiento.
+        /// Corre fuera de la petición original: usa su propio ámbito de servicios.
+        /// </summary>
+        private static void OnDeliveryEvicted(object key, object? value, EvictionReason reason, object? state)
+        {
+            if (reason != EvictionReason.Expired || state is not ExpiredDeliveryState s) return;
+            // Si el canje o la cancelación ya tomaron la entrega, no se toca la sesión.
+            if (!s.Entry.TryClaim(DeliveryExpired)) return;
+            _ = DiscardExpiredAsync(s);
+        }
+
+        private static async Task DiscardExpiredAsync(ExpiredDeliveryState s)
+        {
+            try
+            {
+                await using var scope = s.ScopeFactory.CreateAsyncScope();
+                var policy = scope.ServiceProvider.GetRequiredService<ISingleSessionPolicy>();
+                if (await policy.DiscardAsync(s.SessionId, CancellationToken.None, "DeliveryExpired"))
+                    s.Logger.LogInformation("[AZURE-LOGIN] Entrega vencida sin canjear: sesión {SessionId} descartada.", s.SessionId);
+            }
+            catch (Exception ex)
+            {
+                s.Logger.LogError(ex, "[AZURE-LOGIN] No se pudo descartar la sesión {SessionId} de una entrega vencida.", s.SessionId);
+            }
+        }
+
+        // Estado explícito del callback de vencimiento: no captura la instancia scoped del servicio.
+        private sealed record ExpiredDeliveryState(DeliveryCodeEntry Entry, Guid SessionId, IServiceScopeFactory ScopeFactory, ILogger Logger);
 
         private void RemoveDelivery(string cacheKey, DeliveryCodeEntry entry)
         {
