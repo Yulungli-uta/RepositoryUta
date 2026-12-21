@@ -257,6 +257,7 @@ builder.Services.AddScoped<IUserActivityService, UserActivityService>();
 builder.Services.AddScoped<IUserAccessService, UserAccessService>();
 builder.Services.AddHostedService<SessionHousekeepingService>();
 builder.Services.AddScoped<ISingleSessionPolicy, SingleSessionPolicy>();
+builder.Services.AddScoped<ISessionLifetimePolicy, SessionLifetimePolicy>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<ITokenService, TokenService>();
 builder.Services.AddScoped<IAzureAuthService, AzureAuthService>();

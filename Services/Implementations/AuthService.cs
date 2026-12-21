@@ -28,12 +28,14 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
         private readonly IMemoryCache _cache;
         private readonly IUserActivityService _activity;
         private readonly ISingleSessionPolicy _singleSession;
+        private readonly ISessionLifetimePolicy _sessionLifetime;
 
         private readonly IAppClock _clock;
 
-        public AuthService(IUserRepository users, IAuthRepository auth, ITokenService tokens, AuthDbContext context, IConfiguration cfg, ILogger<AuthService> logger, IIdentityProviderResolver identityResolver, RsaKeyProvider keys, IMemoryCache cache, IUserActivityService activity, IAppClock clock, ISingleSessionPolicy singleSession)
+        public AuthService(IUserRepository users, IAuthRepository auth, ITokenService tokens, AuthDbContext context, IConfiguration cfg, ILogger<AuthService> logger, IIdentityProviderResolver identityResolver, RsaKeyProvider keys, IMemoryCache cache, IUserActivityService activity, IAppClock clock, ISingleSessionPolicy singleSession, ISessionLifetimePolicy sessionLifetime)
         {
             _singleSession = singleSession;
+            _sessionLifetime = sessionLifetime;
             _clock = clock;
             _users = users;
             _auth = auth;
@@ -115,7 +117,7 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
             var access = await _tokens.CreateAsync(u.Id, u.Email, roles, adGroups, hrEmployeeId, sessionId: newSessionId);
             var refresh = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
             var refreshHash = _tokens.Hash(refresh);
-            var session = await _auth.CreateSessionAsync(u.Id, access, refreshHash, now.AddDays(7), deviceInfo, ipAddress, userAgent, browserId, sessionId: newSessionId);
+            var session = await _auth.CreateSessionAsync(u.Id, access, refreshHash, await _sessionLifetime.GetSessionExpiryAsync(now), deviceInfo, ipAddress, userAgent, browserId, sessionId: newSessionId);
             await SupersedePreviousBrowserSessionsAsync(u.Id, browserId, session.SessionId);
             if (single.Applies) await _singleSession.EnforceAsync(u.Id, browserId, session.SessionId);
             await _users.SetLastLoginAsync(u.Id, now);
@@ -137,6 +139,21 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
                 return null;
             }
             var (sess, u) = found.Value;
+
+            // Inactividad controlada en el servidor: cada renovación crea una fila nueva, así que su
+            // CreatedAt es la última renovación. Si pasó más que Session:IdleTimeoutMinutes, la sesión se
+            // abandonó (pestaña cerrada o token copiado). Riesgo aceptado: un cliente que renueva en bucle
+            // sin actividad real llega hasta el tope absoluto; la actividad real solo la mide el navegador.
+            var now = _clock.Now;
+            if (now - sess.CreatedAt > await _sessionLifetime.GetIdleTimeoutAsync())
+            {
+                await _auth.RevokeSessionAsync(sess.SessionId, "Idle");
+                await _activity.LogAsync(sess.UserId, UserActivityCodes.RefreshRejected, new { reason = "IDLE" },
+                    sess.SessionId, sess.IpAddress, sess.UserAgent);
+                _logger.LogInformation("Renovación rechazada por inactividad. SessionId: {SessionId}", sess.SessionId);
+                return null;
+            }
+
             var roles = await _users.GetRolesAsync(u.Id);
             var adGroups = await GetAdGroupsAsync(u.Email);
             var hrEmployeeId = await _users.GetHrEmployeeIdAsync(u.Id);
@@ -144,7 +161,9 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
             var newAccess = await _tokens.CreateAsync(u.Id, u.Email, roles, adGroups, hrEmployeeId, sessionId: newSessionId);
             var newRefresh = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
             var newHash = _tokens.Hash(newRefresh);
-            var newExp = _clock.Now.AddDays(7);
+            // Hereda el vencimiento absoluto (no se extiende); las sesiones previas de 7 días quedan topadas.
+            var maxExp = await _sessionLifetime.GetSessionExpiryAsync(now);
+            var newExp = sess.ExpiresAt < maxExp ? sess.ExpiresAt : maxExp;
             await _auth.RevokeSessionAsync(sess.SessionId, "Rotated");
             await _auth.CreateSessionAsync(u.Id, newAccess, newHash, newExp, sess.DeviceInfo, sess.IpAddress, sess.UserAgent, sess.BrowserId, sessionId: newSessionId);
             return new TokenPair(newAccess, newRefresh);
@@ -246,7 +265,8 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
             // El motivo solo se registra si está en la lista cerrada: el cliente no puede escribir texto libre
             if (reason is not null && UserActivityCodes.AllowedLogoutReasons.Contains(reason))
             {
-                await _activity.LogAsync(sess.UserId, UserActivityCodes.SessionResetAuto, new { reason },
+                var code = reason == "IDLE_TIMEOUT" ? UserActivityCodes.SessionIdleLogout : UserActivityCodes.SessionResetAuto;
+                await _activity.LogAsync(sess.UserId, code, new { reason },
                     sess.SessionId, sess.IpAddress, sess.UserAgent);
             }
             return true;

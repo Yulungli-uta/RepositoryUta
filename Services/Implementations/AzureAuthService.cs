@@ -26,6 +26,7 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
 
         private readonly IAppClock _clock;
         private readonly ISingleSessionPolicy _singleSession;
+        private readonly ISessionLifetimePolicy _sessionLifetime;
         private readonly IServiceScopeFactory _scopeFactory;
 
         public AzureAuthService(
@@ -42,9 +43,11 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
             ILogger<AzureAuthService> logger,
             IAppClock clock,
             ISingleSessionPolicy singleSession,
-            IServiceScopeFactory scopeFactory)
+            IServiceScopeFactory scopeFactory,
+            ISessionLifetimePolicy sessionLifetime)
         {
             _singleSession = singleSession;
+            _sessionLifetime = sessionLifetime;
             _scopeFactory = scopeFactory;
             _clock = clock;
             _msal = msal;
@@ -200,7 +203,7 @@ namespace WsSeguUta.AuthSystem.API.Services.Implementations
             var access = await _tokens.CreateAsync(user.Id, email, roles, adGroups, hrEmployeeId, sessionId: newSessionId);
             var refresh = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
             var refreshHash = _tokens.Hash(refresh);
-            var session = await _auth.CreateSessionAsync(user.Id, access, refreshHash, _clock.Now.AddDays(7), deviceInfo, ipAddress, userAgent, browserId, sessionId: newSessionId);
+            var session = await _auth.CreateSessionAsync(user.Id, access, refreshHash, await _sessionLifetime.GetSessionExpiryAsync(_clock.Now), deviceInfo, ipAddress, userAgent, browserId, sessionId: newSessionId);
 
             // Cierra las sesiones anteriores del mismo navegador (interruptor: Security:SupersedeBrowserSessions)
             if (_cfg.GetValue("Security:SupersedeBrowserSessions", true))

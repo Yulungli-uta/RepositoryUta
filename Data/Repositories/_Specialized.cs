@@ -131,7 +131,7 @@ public class AuthRepository : IAuthRepository
 
     public async Task<UserSession> CreateSessionAsync(Guid userId, string accessToken, string refreshHash, DateTime expiresAt, string? device, string? ip, string? userAgent = null, string? browserId = null, Guid? sessionId = null)
     {
-        var s = new UserSession { UserId = userId, AccessToken = accessToken, RefreshToken = refreshHash, ExpiresAt = expiresAt, DeviceInfo = device, IpAddress = ip, UserAgent = userAgent, BrowserId = browserId, IsActive = true, Status="Active" };
+        var s = new UserSession { UserId = userId, AccessToken = accessToken, RefreshToken = refreshHash, ExpiresAt = expiresAt, DeviceInfo = device, IpAddress = ip, UserAgent = userAgent, BrowserId = browserId, IsActive = true, Status="Active", CreatedAt = _clock.Now };
         if (sessionId.HasValue) s.SessionId = sessionId.Value;
         _db.UserSessions.Add(s); await _db.SaveChangesAsync(); return s;
     }

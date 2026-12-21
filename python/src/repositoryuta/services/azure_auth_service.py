@@ -6,7 +6,6 @@ import json
 import logging
 import secrets
 import uuid
-from datetime import timedelta
 from uuid import UUID
 
 import jwt as pyjwt
@@ -263,7 +262,7 @@ def handle_callback(
         user_id=user.id,
         access_token=access_token,
         refresh_token_hash=refresh_hash,
-        expires_at=now + timedelta(days=7),
+        expires_at=auth_service.session_expiry(session, now),
         device=device_info,
         ip_address=ip_address,
         user_agent=user_agent,

@@ -29,7 +29,7 @@ from repositoryuta.services import (
 
 logger = logging.getLogger(__name__)
 
-REFRESH_TOKEN_TTL_DAYS = 7
+REFRESH_TOKEN_TTL_DAYS = 7  # tope historico; la vigencia real la fija session_expiry()
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_MINUTES = 30
 REFRESH_REUSE_GRACE_SECONDS = 60
@@ -54,6 +54,12 @@ def get_ad_groups(email: str) -> list[str]:
     except Exception:
         logger.exception("[AD-GROUPS] Error al consultar AD para %s, se continua sin grupos", email)
         return []
+
+
+def session_expiry(session: Session, now: datetime) -> datetime:
+    """Vencimiento absoluto de una sesion nueva: inicio + Session:MaxLifetimeMinutes (12 h).
+    La renovacion lo hereda sin extenderlo, de modo que la sesion termina aunque haya actividad."""
+    return now + timedelta(minutes=token_service.get_session_max_minutes(session))
 
 
 def _generate_refresh_token() -> str:
@@ -155,7 +161,7 @@ def login_local(
         user_id=user.id,
         access_token=access_token,
         refresh_token_hash=refresh_hash,
-        expires_at=now + timedelta(days=REFRESH_TOKEN_TTL_DAYS),
+        expires_at=session_expiry(session, now),
         device=device_info,
         ip_address=ip_address,
         user_agent=user_agent,
@@ -197,6 +203,30 @@ def refresh(session: Session, refresh_token: str) -> TokenPair | None:
         return None
 
     old_session, user = found
+
+    # Inactividad controlada en el servidor: cada renovacion crea una fila nueva, asi que su
+    # CreatedAt es la ultima renovacion. Un cliente abierto renueva cada ~9 min; si pasaron mas de
+    # Session:IdleTimeoutMinutes, la sesion se abandono (pestaña cerrada o token copiado).
+    # Riesgo aceptado: un cliente que renueva en bucle sin actividad real llega hasta el tope de
+    # 12 h; la actividad real solo la mide el navegador.
+    now = clock.now()
+    idle_limit = timedelta(minutes=token_service.get_session_idle_minutes(session))
+    if old_session.created_at is not None and now - old_session.created_at > idle_limit:
+        sessions.revoke_session(old_session.session_id, "Idle")
+        activity_log_service.log_activity(
+            session,
+            old_session.user_id,
+            activity_log_service.REFRESH_REJECTED,
+            {"reason": "IDLE"},
+            session_id=old_session.session_id,
+            ip_address=old_session.ip_address,
+            user_agent=old_session.user_agent,
+            commit=False,
+        )
+        session.commit()  # el router responde 401 y haria rollback de la revocacion
+        logger.info("Renovacion rechazada por inactividad. SessionId: %s", old_session.session_id)
+        return None
+
     roles = users.get_roles(user.id)
     ad_groups = get_ad_groups(user.email)
     hr_employee_id = users.get_hr_employee_id(user.id)
@@ -212,7 +242,9 @@ def refresh(session: Session, refresh_token: str) -> TokenPair | None:
     )
     new_refresh_token = _generate_refresh_token()
     new_hash = token_service.hash_token(new_refresh_token)
-    new_expiry = clock.now() + timedelta(days=REFRESH_TOKEN_TTL_DAYS)
+    # Hereda el vencimiento absoluto (no se extiende). Las sesiones previas a este cambio
+    # (7 dias) quedan topadas al maximo contado desde ahora.
+    new_expiry = min(old_session.expires_at, session_expiry(session, now))
 
     sessions.revoke_session(old_session.session_id, "Rotated")
     sessions.create_session(
@@ -341,7 +373,9 @@ def logout(session: Session, refresh_token: str, reason: str | None = None) -> b
         activity_log_service.log_activity(
             session,
             session_row.user_id,
-            activity_log_service.SESSION_RESET_AUTO,
+            activity_log_service.SESSION_IDLE_LOGOUT
+            if reason == "IDLE_TIMEOUT"
+            else activity_log_service.SESSION_RESET_AUTO,
             {"reason": reason},
             session_id=session_row.session_id,
             ip_address=session_row.ip_address,

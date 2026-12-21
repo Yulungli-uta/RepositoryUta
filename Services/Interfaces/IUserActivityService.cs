@@ -7,11 +7,12 @@ namespace WsSeguUta.AuthSystem.API.Services.Interfaces
         public const string MenuLoadError = "MENU_LOAD_ERROR";
         public const string RefreshRejected = "REFRESH_REJECTED";
         public const string SessionResetAuto = "SESSION_RESET_AUTO";
+        public const string SessionIdleLogout = "SESSION_IDLE_LOGOUT";
         public const string LoginNotificationNoListener = "LOGIN_NOTIFICATION_NO_LISTENER";
 
         /// <summary>Motivos que el cliente puede enviar al cerrar sesión (lista cerrada).</summary>
         public static readonly IReadOnlySet<string> AllowedLogoutReasons =
-            new HashSet<string>(StringComparer.Ordinal) { "PERMISSIONS_RECOVERY" };
+            new HashSet<string>(StringComparer.Ordinal) { "PERMISSIONS_RECOVERY", "IDLE_TIMEOUT" };
     }
 
     /// <summary>
