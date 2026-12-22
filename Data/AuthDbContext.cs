@@ -49,6 +49,10 @@ public class AuthDbContext : DbContext
     public DbSet<AccessProfileRole> AccessProfileRoles => Set<AccessProfileRole>();
     public DbSet<UserAccessProfile> UserAccessProfiles => Set<UserAccessProfile>();
 
+    // ========== COPIA DE USUARIOS DEL ACTIVE DIRECTORY ==========
+    public DbSet<AdUser> AdUsers => Set<AdUser>();
+    public DbSet<AdSyncRun> AdSyncRuns => Set<AdSyncRun>();
+
     // ========== VISTAS SQL ==========
     public DbSet<VwUserRole> VwUserRoles { get; set; }
     public DbSet<VwRoleMenuItem> VwRoleMenuItems { get; set; }
@@ -87,6 +91,8 @@ public class AuthDbContext : DbContext
         modelBuilder.ApplyConfiguration(new AccessProfileConfiguration());
         modelBuilder.ApplyConfiguration(new AccessProfileRoleConfiguration());
         modelBuilder.ApplyConfiguration(new UserAccessProfileConfiguration());
+        modelBuilder.ApplyConfiguration(new AdUserConfiguration());
+        modelBuilder.ApplyConfiguration(new AdSyncRunConfiguration());
 
         modelBuilder.Entity<LocalUserCredential>(e =>
         {
