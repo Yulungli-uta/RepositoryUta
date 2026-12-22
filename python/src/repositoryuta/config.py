@@ -93,6 +93,13 @@ class AppAuthSettings(BaseModel):
     client_roles: dict[str, list[str]] = Field(default_factory=dict)
 
 
+class InternalApiSettings(BaseModel):
+    # Los nombres de campo van sin guion bajo a proposito: asi la variable de entorno
+    # InternalApi__LeadershipRolesKey (misma que en el .NET) se mapea sin alias.
+    # Sin valor, el canal interno queda deshabilitado (503).
+    leadershiproleskey: str | None = Field(default=None, repr=False)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -128,6 +135,7 @@ class Settings(BaseSettings):
     password_change: PasswordChangeSettings = Field(default_factory=PasswordChangeSettings)
     provisioning: ProvisioningSettings = Field(default_factory=ProvisioningSettings)
     app_auth: AppAuthSettings = Field(default_factory=AppAuthSettings)
+    internalapi: InternalApiSettings = Field(default_factory=InternalApiSettings)
 
     @model_validator(mode="after")
     def load_and_validate_secrets(self) -> "Settings":

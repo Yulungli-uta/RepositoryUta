@@ -174,6 +174,19 @@ builder.Services.AddRateLimiter(options =>
                 AutoReplenishment = true
             }
         ));
+
+    // Canal interno servicio-a-servicio (sincronización de roles de jefatura desde HR): tráfico bajo y fijo
+    options.AddPolicy("internal-sync", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "anon",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 20,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }
+        ));
 });
 
 // =========================================================
@@ -272,6 +285,7 @@ builder.Services.AddScoped<IEmployeeProvisioningService, EmployeeProvisioningSer
 builder.Services.AddScoped<IStudentProvisioningService, StudentProvisioningService>();
 builder.Services.AddScoped<IMicrosoftLicenseService, MicrosoftLicenseService>();
 builder.Services.AddScoped<IAuditService, AuditService>();
+builder.Services.AddScoped<ILeadershipRoleSyncService, LeadershipRoleSyncService>();
 builder.Services.AddScoped<ISessionManagementService, SessionManagementService>();
 // Copia en BD de los usuarios del AD (botón de la pantalla hoy; tarea diaria después, mismo servicio)
 builder.Services.AddScoped<IAdUsersSyncService, AdUsersSyncService>();
@@ -367,6 +381,16 @@ builder.Services.Configure<ForwardedHeadersOptions>(opts =>
 // Pipeline
 // =========================================================
 var app = builder.Build();
+
+// Aviso de arranque: el canal interno queda deshabilitado (503) si la clave falta o es corta. No se registra la clave.
+if (!WsSeguUta.AuthSystem.API.Security.InternalApiKeyAttribute.IsKeyUsable(
+        builder.Configuration[WsSeguUta.AuthSystem.API.Security.InternalApiKeyAttribute.ConfigKey]))
+{
+    app.Logger.LogWarning(
+        "Canal interno de roles de jefatura deshabilitado: {ConfigKey} no está configurada o tiene menos de {MinLength} caracteres.",
+        WsSeguUta.AuthSystem.API.Security.InternalApiKeyAttribute.ConfigKey,
+        WsSeguUta.AuthSystem.API.Security.InternalApiKeyAttribute.MinKeyLength);
+}
 
 // ✅ CRÍTICO: manejador global de errores PRIMERO, para envolver también
 // CORS, rate limiter, authentication y authorization. Una excepción en esas capas

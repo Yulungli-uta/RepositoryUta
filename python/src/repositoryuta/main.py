@@ -30,6 +30,7 @@ from repositoryuta.routers.failed_logins import router as failed_logins_router
 from repositoryuta.routers.health import root_router as health_root_router
 from repositoryuta.routers.health import router as health_router
 from repositoryuta.routers.hr_sync_log import router as hr_sync_log_router
+from repositoryuta.routers.internal_leadership_roles import router as internal_leadership_roles_router
 from repositoryuta.routers.license import router as license_router
 from repositoryuta.routers.local_ad import router as local_ad_router
 from repositoryuta.routers.local_credentials import router as local_credentials_router
@@ -150,6 +151,7 @@ def create_app() -> FastAPI:
     app.include_router(user_access_router)
     app.include_router(azure_sync_log_router)
     app.include_router(hr_sync_log_router)
+    app.include_router(internal_leadership_roles_router)
     app.include_router(local_credentials_router)
     app.include_router(user_employees_router)
     app.include_router(app_auth_router)

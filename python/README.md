@@ -43,3 +43,23 @@ Fase 4 de la migracion), por lo que su ausencia no bloquea el arranque ni en
 
 `JWT__PRIVATE_KEY_PATH` sigue el mismo patron que ya usa el .NET: no es un
 secreto en variable de entorno, ya es una ruta a un archivo de clave.
+
+## Canal interno: sincronizacion de R_JEFE_INMEDIATO (HR)
+
+`POST /api/internal/leadership-roles/sync` (igual en el .NET y en este port). Lo llama
+un job nocturno de HrBackend sin token de usuario.
+
+- Autenticacion: encabezado `X-Internal-Api-Key`. NO acepta JWT de usuario y ninguna otra
+  ruta acepta esta clave. Comparacion en tiempo constante; la clave nunca se registra.
+- Variable de entorno: `InternalApi__LeadershipRolesKey` (en el .NET, clave de configuracion
+  `InternalApi:LeadershipRolesKey`). Sin valor, o con menos de 32
+  caracteres, el endpoint queda deshabilitado (503) y se registra una advertencia sin la clave.
+  Nota: a diferencia de los otros secretos de este documento, se lee directo de la variable
+  de entorno (no de un archivo), por contrato con HrBackend.
+- Respuestas: 200 `{granted, revoked, skipped[]}`, 400 validacion (max 2000 items),
+  401 clave ausente o invalida, 503 no configurado, 429 limite de 20 solicitudes/minuto por IP.
+- `expiresAt`: solo hora local de Ecuador `yyyy-MM-ddTHH:mm:ss`; con zona (`Z` o `+hh:mm`) responde 400.
+- Red: restringir `/api/internal/*` por IP/red en el proxy o IIS (solo el servidor de HrBackend);
+  la clave sola no sustituye el filtrado de red.
+- Solo crea, actualiza o revoca filas con `AssignedVia = HR_LEADERSHIP_SYNC`; las asignaciones
+  manuales no se tocan (se reportan en `skipped`). Cada cambio queda en AuditLog y RoleChangeHistory.
